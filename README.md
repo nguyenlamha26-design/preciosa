@@ -5,6 +5,7 @@ Journal personnel en glassmorphisme : pages web lues, films vus (note sur 10, po
 En ligne : https://nguyenlamha26-design.github.io/preciosa/
 
 - **Rubriques personnalisées** : bouton « + Rubrique » dans les onglets ; nom, icône et champs au choix (texte court ou long, nombre, date, étoiles, lien, liste de choix, oui/non).
+- **Pièces jointes** : chaque élément de chaque rubrique peut recevoir des PDF, des images (miniatures, visionneuse) et des liens. Fichiers dans IndexedDB (magasin `tep`), 25 Mo maximum chacun, inclus dans la sauvegarde.
 - **Langues** : vietnamien, français, anglais (`i18n.js`).
 - **Thèmes** : Crépuscule, Océan, Forêt, Lavande, Ambre, Nuit (`styles.css`, attribut `data-theme`).
 - **Profils** : portail de connexion ; chaque profil a un nom, un avatar et un code secret gardé haché (SHA-256 salé). Accès invité possible.

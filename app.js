@@ -85,8 +85,12 @@
   // ------------------------------------------------------------ ảnh (IndexedDB)
   let dbP;
   const db = () => (dbP ||= new Promise((ok, ko) => {
-    const r = indexedDB.open('preciosa', 1);
-    r.onupgradeneeded = () => { const s = r.result.createObjectStore('anh', { keyPath: 'id' }); s.createIndex('album', 'albumId'); s.createIndex('chu', 'chu'); };
+    const r = indexedDB.open('preciosa', 2);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains('anh')) { const s = d.createObjectStore('anh', { keyPath: 'id' }); s.createIndex('album', 'albumId'); s.createIndex('chu', 'chu'); }
+      if (!d.objectStoreNames.contains('tep')) { const s = d.createObjectStore('tep', { keyPath: 'id' }); s.createIndex('chu', 'chu'); }
+    };
     r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
   }));
   const req = (r) => new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
@@ -99,6 +103,16 @@
     luu: async (a) => req((await kho('readwrite')).put(a)),
     xoa: async (id) => req((await kho('readwrite')).delete(id)),
   };
+  // Pièces jointes (PDF, images) des éléments : { id, chu, blob }. Les liens restent dans l'élément.
+  const khoT = async (mode) => (await db()).transaction('tep', mode).objectStore('tep');
+  const Tep = {
+    cuaChu: async (chu) => req((await khoT('readonly')).index('chu').getAll(chu)),
+    lay: async (id) => req((await khoT('readonly')).get(id)),
+    luu: async (a) => req((await khoT('readwrite')).put(a)),
+    xoa: async (id) => req((await khoT('readwrite')).delete(id)),
+  };
+  const xoaTepCua = (x) => (x?.tep || []).forEach((p) => { if (p.loai !== 'lien') Tep.xoa(p.id).catch(() => {}); });
+  const boTep = (ds, laNo) => { ds.filter(laNo).forEach(xoaTepCua); return ds.filter((x) => !laNo(x)); };
   const urlAnh = new Map();
   const url = (a) => { if (!urlAnh.has(a.id)) urlAnh.set(a.id, URL.createObjectURL(a.blob)); return urlAnh.get(a.id); };
   const xoaUrl = () => { urlAnh.forEach((u) => URL.revokeObjectURL(u)); urlAnh.clear(); };
@@ -111,7 +125,7 @@
       const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
       const c = document.createElement('canvas');
       c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
       return await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
     } finally { URL.revokeObjectURL(u); }
   }
@@ -261,21 +275,116 @@
 
   // ------------------------------------------------------------ hộp thoại chung
   const hop = $('#hop-thoai'), bm = $('#bieu-mau');
-  function moHop(tieuDe, than, khiGui, nutGui = t('luu')) {
-    bm.innerHTML = `<h2 id="tieu-de-hop">${tieuDe}</h2>${than}
+  function moHop(tieuDe, than, khiGui, nutGui = t('luu'), tuyChon = {}) {
+    bm.innerHTML = `<h2 id="tieu-de-hop">${tieuDe}</h2>${than}${tuyChon.tep ? htmlTepForm() : ''}
       <div class="chan-hop">${khiGui ? `<button type="button" class="nut nhe" data-dong>${t('huy')}</button><button class="nut" value="ok">${nutGui}</button>` : `<button class="nut" value="ok">${t('dong')}</button>`}</div>`;
     $('[data-dong]', bm)?.addEventListener('click', () => hop.close());
     bm.onsubmit = async (e) => {
       if (!khiGui) return;
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(bm));
+      if (pj) fd.__tep = await pj.luu();
       if ((await khiGui(fd)) !== false) hop.close();
     };
+    const pj = tuyChon.tep ? ganTepForm(tuyChon.tep) : null;
     $$('.chon-sao', bm).forEach(ganSao);
     $$('.diem-truot input', bm).forEach((i) => { const o = i.nextElementSibling; const f = () => (o.textContent = fmtSo(+i.value)); i.addEventListener('input', f); f(); });
     hop.showModal();
     $('input:not([type=radio]):not([type=hidden]), textarea, select', bm)?.focus();
   }
+  // ------------------------------------------------------------ pièces jointes : formulaire
+  const TOI_DA = 25 * 1024 * 1024;
+  const coTep = (n) => (n < 1024 * 1024 ? fmtSo(Math.max(1, n / 1024), 0) + ' Ko' : fmtSo(n / 1048576, 1) + ' Mo');
+  const bieuTep = (p) => ({ anh: '🖼️', pdf: '📄', lien: '🔗' }[p.loai] || '📎');
+  function htmlTepForm() {
+    return `<fieldset class="khung-tep"><legend>📎 ${t('tep.tieu-de')}</legend>
+      <ul class="ds-tep" id="ds-tep"></ul>
+      <div class="them-tep">
+        <label class="nut nhe nut-nho">📄 ${t('tep.them-tep')}<input type="file" id="tep-chon" accept="image/*,application/pdf,.pdf" multiple class="an-di"></label>
+        <span class="hang-lien"><label class="an-di" for="tep-url">${t('tep.lien')}</label><input type="text" inputmode="url" id="tep-url" placeholder="https://…" autocomplete="off">
+        <button type="button" class="nut nhe nut-nho" id="tep-them-lien">🔗 ${t('tep.them-lien')}</button></span>
+      </div>
+      <p class="nhat nho">${t('tep.goi-y')}</p></fieldset>`;
+  }
+  function ganTepForm(cu) {
+    const ds = cu.map((p) => ({ ...p })), moi = new Map(), bo = [];
+    const ul = $('#ds-tep', bm), o = $('#tep-url', bm);
+    const veDs = () => {
+      ul.innerHTML = ds.length ? ds.map((p, i) => `<li><span aria-hidden="true">${bieuTep(p)}</span><span class="ten-tep">${esc(p.ten)}</span>
+        ${p.kichThuoc ? `<small class="nhat">${coTep(p.kichThuoc)}</small>` : ''}
+        <button type="button" class="nut-icon" data-bo="${i}" aria-label="${t('tep.bo')} : ${esc(p.ten)}">✕</button></li>`).join('') : `<li class="nhat nho">${t('tep.chua')}</li>`;
+      $$('[data-bo]', ul).forEach((b) => b.addEventListener('click', () => {
+        const p = ds.splice(+b.dataset.bo, 1)[0];
+        if (moi.has(p.id)) moi.delete(p.id); else if (p.loai !== 'lien') bo.push(p.id);
+        veDs();
+      }));
+    };
+    $('#tep-chon', bm).addEventListener('change', async (e) => {
+      for (const fi of [...e.target.files]) {
+        const laPdf = fi.type === 'application/pdf' || /\.pdf$/i.test(fi.name), laAnh = fi.type.startsWith('image/');
+        if (!laPdf && !laAnh) { toast(t('tep.sai-kieu')); continue; }
+        if (fi.size > TOI_DA) { toast(t('tep.qua-lon', { ten: fi.name })); continue; }
+        let blob = fi;
+        if (laAnh && !/gif|svg/.test(fi.type) && (fi.type === 'image/jpeg' || fi.size > 1.5 * 1024 * 1024)) { try { blob = await nenAnh(fi); } catch (er) { blob = fi; } }
+        const id = uid();
+        moi.set(id, blob);
+        ds.push({ id, loai: laPdf ? 'pdf' : 'anh', ten: fi.name, mime: blob.type || fi.type, kichThuoc: blob.size });
+      }
+      e.target.value = ''; veDs();
+    });
+    const themLien = () => {
+      let v = o.value.trim(); if (!v) return;
+      if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+      let u; try { u = new URL(v); } catch (er) { toast(t('tep.lien-sai')); return; }
+      ds.push({ id: uid(), loai: 'lien', ten: u.hostname.replace(/^www\./, '') + (u.pathname.length > 1 ? u.pathname.slice(0, 30) : ''), url: u.href });
+      o.value = ''; veDs(); o.focus();
+    };
+    $('#tep-them-lien', bm).addEventListener('click', themLien);
+    o.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); themLien(); } });
+    veDs();
+    return {
+      async luu() {
+        if (o.value.trim()) themLien();
+        for (const [id, blob] of moi) await Tep.luu({ id, chu: actuel().id, blob });
+        for (const id of bo) await Tep.xoa(id).catch(() => {});
+        return ds;
+      },
+    };
+  }
+  // ------------------------------------------------------------ pièces jointes : affichage
+  function htmlTepHien(x) {
+    const ds = x?.tep || [];
+    if (!ds.length) return '';
+    return `<div class="tep-hien">${ds.map((p) => p.loai === 'anh'
+      ? `<button type="button" class="tep-anh" data-tep-anh="${p.id}" data-ten="${esc(p.ten)}" aria-label="${t('tep.xem-anh')} : ${esc(p.ten)}"><img data-tep-id="${p.id}" alt=""></button>`
+      : p.loai === 'pdf'
+        ? `<button type="button" class="tep-chip" data-tep-pdf="${p.id}" data-ten="${esc(p.ten)}" title="${t('tep.mo-pdf')}">📄 <span>${esc(p.ten)}</span></button>`
+        : `<a class="tep-chip" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" title="${esc(p.url)}">🔗 <span>${esc(p.ten)}</span></a>`).join('')}</div>`;
+  }
+  document.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-tep-anh]'), p = e.target.closest('[data-tep-pdf]');
+    if (a) {
+      const nut = [...a.closest('.tep-hien').querySelectorAll('[data-tep-anh]')];
+      const ls = [];
+      for (const b of nut) { const rec = await Tep.lay(b.dataset.tepAnh); if (rec) ls.push({ id: rec.id, blob: rec.blob, chuThich: b.dataset.ten }); }
+      if (!ls.length) return;
+      dsXem = ls; moXem(Math.max(0, ls.findIndex((x) => x.id === a.dataset.tepAnh)), a);
+    } else if (p) {
+      const rec = await Tep.lay(p.dataset.tepPdf);
+      if (!rec) { toast(t('tep.mat')); return; }
+      const lien = document.createElement('a');
+      lien.href = url(rec); lien.target = '_blank'; lien.rel = 'noopener';
+      if (!window.open(lien.href, '_blank')) { lien.download = p.dataset.ten || 'document.pdf'; lien.click(); }
+    }
+  });
+  // Charge les miniatures des pièces jointes dès qu'elles apparaissent.
+  new MutationObserver(() => {
+    $$('img[data-tep-id]:not([data-charge])').forEach(async (img) => {
+      img.dataset.charge = '1';
+      try { const rec = await Tep.lay(img.dataset.tepId); if (rec) img.src = url(rec); else img.closest('.tep-anh')?.remove(); } catch (er) { /* rien */ }
+    });
+  }).observe(document.getElementById('goc'), { childList: true, subtree: true });
+
   function htmlChonSao(ten, gt = 0) {
     return `<fieldset class="chon-sao"><legend>${t('danh-gia')}</legend>
       <label><input type="radio" name="${ten}" value="0" ${gt ? '' : 'checked'}><span class="an-di">${t('khong-sao')}</span><span aria-hidden="true">∅</span></label>
@@ -305,6 +414,7 @@
     $('#hs-doi').addEventListener('click', () => { hop.close(); dangXuat(); });
     $('#hs-xoa').addEventListener('click', () => xacNhan(t('ho-so.xoa-hoi'), async () => {
       for (const a of await Anh.cuaChu(p.id)) await Anh.xoa(a.id);
+      for (const a of await Tep.cuaChu(p.id)) await Tep.xoa(a.id);
       effacer('d.' + p.id);
       if (!p.khach) ecrire('profils', profils().filter((x) => x.id !== p.id));
       dangXuat(); toast(t('da-xoa'));
@@ -318,7 +428,11 @@
       const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(a.blob); });
       anh.push({ id: a.id, albumId: a.albumId, chuThich: a.chuThich, ngay: a.ngay, thuTu: a.thuTu, data });
     }
-    const blob = new Blob([JSON.stringify({ app: 'preciosa', version: 1, ten: p.ten, avatar: p.avatar, ngay: new Date().toISOString(), duLieu: D, anh })], { type: 'application/json' });
+    const tep = [];
+    for (const a of await Tep.cuaChu(p.id)) {
+      tep.push({ id: a.id, data: await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(a.blob); }) });
+    }
+    const blob = new Blob([JSON.stringify({ app: 'preciosa', version: 1, ten: p.ten, avatar: p.avatar, ngay: new Date().toISOString(), duLieu: D, anh, tep })], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `preciosa-${p.ten.replace(/[^\p{L}\p{N}]+/gu, '-')}-${homNay()}.json`;
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -335,6 +449,8 @@
         const blob = await (await fetch(a.data)).blob();
         await Anh.luu({ id: a.id, chu: p.id, albumId: a.albumId, chuThich: a.chuThich || '', ngay: a.ngay, thuTu: a.thuTu || 0, blob });
       }
+      for (const a of await Tep.cuaChu(p.id)) await Tep.xoa(a.id);
+      for (const a of o.tep || []) await Tep.luu({ id: a.id, chu: p.id, blob: await (await fetch(a.data)).blob() });
       D = Object.assign(vide(), o.duLieu); luu(); xoaUrl(); await demAnh();
       toast(t('ho-so.da-nhap')); ve();
     });
@@ -441,7 +557,7 @@
             <h2><a class="tieu-de" href="${esc(/^https?:\/\//i.test(x.url) ? x.url : 'https://' + x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.tieuDe || mien)}</a></h2>
             <div class="mien">${esc(mien)} · ${fmtNgay(x.ngay)} ${htmlSao(x.sao)}</div>
             ${x.ghiChu ? `<p class="ghi-chu">${esc(x.ghiChu)}</p>` : ''}
-            ${(x.the || []).map((g) => `<span class="nhan-the">${esc(g)}</span>`).join('')}
+            ${(x.the || []).map((g) => `<span class="nhan-the">${esc(g)}</span>`).join('')}${htmlTepHien(x)}
           </div>
           <div class="hanh-dong">
             <button class="nut-icon" data-sua="${x.id}" aria-label="${t('sua')} : ${esc(x.tieuDe || mien)}">✎</button>
@@ -449,7 +565,7 @@
           </div></article>`;
       }).join('') : trong('📖', D.web.length ? t('khong-thay') : t('web.trong'));
       $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopWeb(D.web.find((x) => x.id === n.dataset.sua))));
-      $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.web = D.web.filter((x) => x.id !== n.dataset.xoa); luu(); ve(); })));
+      $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.web = boTep(D.web, (x) => x.id === n.dataset.xoa); luu(); ve(); })));
     };
     $('#w-tim').addEventListener('input', (e) => { b.tim = e.target.value; veDs(); });
     $('#w-sx').addEventListener('change', (e) => { b.sx = e.target.value; veDs(); });
@@ -467,10 +583,10 @@
       </div>
       ${htmlChonSao('sao', x?.sao || 0)}
       <label>${t('ghi-chu')}<textarea name="ghiChu">${esc(x?.ghiChu || '')}</textarea></label>`, (f) => {
-      const o = { id: x?.id || uid(), url: f.url.trim(), tieuDe: f.tieuDe.trim(), ngay: f.ngay || homNay(), sao: +f.sao || 0, ghiChu: f.ghiChu.trim(), the: f.the.split(',').map((s) => s.trim()).filter(Boolean) };
+      const o = { id: x?.id || uid(), url: f.url.trim(), tieuDe: f.tieuDe.trim(), ngay: f.ngay || homNay(), sao: +f.sao || 0, ghiChu: f.ghiChu.trim(), the: f.the.split(',').map((s) => s.trim()).filter(Boolean), tep: f.__tep };
       if (x) Object.assign(x, o); else D.web.push(o);
       luu(); ve(); toast(t('da-luu'));
-    });
+    }, undefined, { tep: x?.tep || [] });
   }
 
   // =====================================================================
@@ -512,13 +628,13 @@
         <thead><tr><th scope="col">#</th><th scope="col">${t('phim.ten')}</th><th scope="col">${t('phim.diem')}</th><th scope="col">${t('ngay-xem')}</th><th scope="col"><span class="an-di">${t('hanh-dong')}</span></th></tr></thead>
         <tbody>${ds.map((x) => `<tr>
           <td class="hang">${hang.get(x.id)}</td>
-          <td><b>${esc(x.ten)}</b> <span class="loai">${x.nam ? esc(x.nam) + ' · ' : ''}${t('loai.' + (x.loai || 'phim'))}</span>${x.ghiChu ? `<p class="ghi-chu">${esc(x.ghiChu)}</p>` : ''}</td>
+          <td><b>${esc(x.ten)}</b> <span class="loai">${x.nam ? esc(x.nam) + ' · ' : ''}${t('loai.' + (x.loai || 'phim'))}</span>${x.ghiChu ? `<p class="ghi-chu">${esc(x.ghiChu)}</p>` : ''}${htmlTepHien(x)}</td>
           <td><div class="thanh-diem"><span class="vach" aria-hidden="true"><i style="width:${x.diem * 10}%"></i></span><b>${fmtSo(+x.diem)}</b></div></td>
           <td class="nhat">${fmtNgay(x.ngay)}</td>
           <td class="hanh-dong"><button class="nut-icon" data-sua="${x.id}" aria-label="${t('sua')} : ${esc(x.ten)}">✎</button><button class="nut-icon" data-xoa="${x.id}" aria-label="${t('xoa')} : ${esc(x.ten)}">🗑</button></td>
         </tr>`).join('')}</tbody></table>` : trong('🎬', D.phim.length ? t('khong-thay') : t('phim.trong'));
       $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopPhim(D.phim.find((x) => x.id === n.dataset.sua))));
-      $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.phim = D.phim.filter((x) => x.id !== n.dataset.xoa); luu(); ve(); })));
+      $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.phim = boTep(D.phim, (x) => x.id === n.dataset.xoa); luu(); ve(); })));
     };
     $('#p-tim').addEventListener('input', (e) => { b.tim = e.target.value; veBang(); });
     $('#p-loai').addEventListener('change', (e) => { b.loai = e.target.value; veBang(); });
@@ -536,11 +652,11 @@
       <label>${t('phim.diem-ca-nhan')}<span class="diem-truot"><input name="diem" type="range" min="0.5" max="10" step="0.5" value="${x?.diem || 7}"><output aria-live="polite"></output></span></label>
       <label>${t('ngay-xem')}<input name="ngay" type="date" value="${esc(x?.ngay || homNay())}"></label>
       <label>${t('phim.nhan-xet')}<textarea name="ghiChu">${esc(x?.ghiChu || '')}</textarea></label>`, (f) => {
-      const o = { id: x?.id || uid(), ten: f.ten.trim(), nam: f.nam, loai: f.loai, diem: +f.diem, ngay: f.ngay || homNay(), ghiChu: f.ghiChu.trim() };
+      const o = { id: x?.id || uid(), ten: f.ten.trim(), nam: f.nam, loai: f.loai, diem: +f.diem, ngay: f.ngay || homNay(), ghiChu: f.ghiChu.trim(), tep: f.__tep };
       const truoc = thanhTich().filter((y) => y.mo).length;
       if (x) Object.assign(x, o); else D.phim.push(o);
       luu(); ve(); baoThanhTich(truoc);
-    });
+    }, undefined, { tep: x?.tep || [] });
   }
   function baoThanhTich(truoc) {
     const mo = thanhTich().filter((y) => y.mo);
@@ -696,12 +812,12 @@
           <div class="chu-nho">${t('chau.' + q.chau)} · ${fmtNgay(x.ngay)} ${htmlSao(x.sao)}</div>
           ${x.thanhPho ? `<p class="chu-nho">📍 ${esc(x.thanhPho)}</p>` : ''}
           ${x.ghiChu ? `<p class="ghi-chu">${esc(x.ghiChu)}</p>` : ''}
-          ${al ? `<a class="nhan-the" href="#/album/${al.id}">📷 ${esc(al.ten)}</a>` : ''}
+          ${al ? `<a class="nhan-the" href="#/album/${al.id}">📷 ${esc(al.ten)}</a>` : ''}${htmlTepHien(x)}
         </div>
         <div class="hanh-dong"><button class="nut-icon" data-sua="${x.ma}" aria-label="${t('sua')} : ${esc(q.ten)}">✎</button><button class="nut-icon" data-xoa="${x.ma}" aria-label="${t('xoa')} : ${esc(q.ten)}">🗑</button></div>
       </article>`; }).join('')}</div>` : trong('🌏', t('qg.trong'));
     $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopQG(da.get(n.dataset.sua))));
-    $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.quocGia = D.quocGia.filter((x) => x.ma !== n.dataset.xoa); luu(); ve(); })));
+    $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.quocGia = boTep(D.quocGia, (x) => x.ma === n.dataset.xoa); luu(); ve(); })));
   }
   function hopQG(x, maMacDinh) {
     const ds = QuocGia.danhSach(langue);
@@ -721,11 +837,11 @@
       <label>${t('ghi-chu')}<textarea name="ghiChu">${esc(x?.ghiChu || '')}</textarea></label>`, (f) => {
       const ma = x?.ma || f.ma;
       if (!ma) return false;
-      const o = { ma, ngay: f.ngay || homNay(), albumId: f.albumId, thanhPho: f.thanhPho.trim(), sao: +f.sao || 0, ghiChu: f.ghiChu.trim() };
+      const o = { ma, ngay: f.ngay || homNay(), albumId: f.albumId, thanhPho: f.thanhPho.trim(), sao: +f.sao || 0, ghiChu: f.ghiChu.trim(), tep: f.__tep };
       const truoc = thanhTich().filter((y) => y.mo).length;
       if (x) Object.assign(x, o); else D.quocGia.push(o);
       luu(); ve(); baoThanhTich(truoc);
-    });
+    }, undefined, { tep: x?.tep || [] });
   }
 
   // =====================================================================
@@ -761,14 +877,14 @@
               <p class="chu-nho">${g.toChuc ? esc(g.toChuc) + ' · ' : ''}${fmtNgay(g.ngay)}</p>
               <span class="nhan-the">${t('lv.' + (g.linhVuc || 'khac'))}</span>
               ${g.moTa ? `<p class="ghi-chu">${esc(g.moTa)}</p>` : ''}
-              ${/^https?:\/\//i.test(g.lienKet || '') ? `<p><a href="${esc(g.lienKet)}" target="_blank" rel="noopener noreferrer">🔗 ${t('giai.xem')}</a></p>` : ''}
+              ${/^https?:\/\//i.test(g.lienKet || '') ? `<p><a href="${esc(g.lienKet)}" target="_blank" rel="noopener noreferrer">🔗 ${t('giai.xem')}</a></p>` : ''}${htmlTepHien(g)}
             </div>
             <div class="hanh-dong"><button class="nut-icon" data-sua="${g.id}" aria-label="${t('sua')} : ${esc(g.ten)}">✎</button><button class="nut-icon" data-xoa="${g.id}" aria-label="${t('xoa')} : ${esc(g.ten)}">🗑</button></div>
           </article>`).join('')}</div>`).join('') : trong('🥇', D.giai.length ? t('khong-thay') : t('giai.trong'))}`;
     $('#g-lv').addEventListener('change', (e) => { b.lv = e.target.value; ve(); });
     $('#g-them').addEventListener('click', () => hopGiai());
     $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopGiai(D.giai.find((x) => x.id === n.dataset.sua))));
-    $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.giai = D.giai.filter((x) => x.id !== n.dataset.xoa); luu(); ve(); })));
+    $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.giai = boTep(D.giai, (x) => x.id === n.dataset.xoa); luu(); ve(); })));
   }
   function hopGiai(x) {
     moHop(x ? t('giai.sua') : t('giai.them'), `
@@ -781,11 +897,11 @@
       <label>${t('giai.ngay')}<input name="ngay" type="date" value="${esc(x?.ngay || homNay())}"></label>
       <label>${t('giai.lien-ket')}<input name="lienKet" type="url" placeholder="https://…" value="${esc(x?.lienKet || '')}"></label>
       <label>${t('giai.mo-ta')}<textarea name="moTa">${esc(x?.moTa || '')}</textarea></label>`, (f) => {
-      const o = { id: x?.id || uid(), ten: f.ten.trim(), toChuc: f.toChuc.trim(), hang: f.hang, linhVuc: f.linhVuc, ngay: f.ngay || homNay(), lienKet: f.lienKet.trim(), moTa: f.moTa.trim() };
+      const o = { id: x?.id || uid(), ten: f.ten.trim(), toChuc: f.toChuc.trim(), hang: f.hang, linhVuc: f.linhVuc, ngay: f.ngay || homNay(), lienKet: f.lienKet.trim(), moTa: f.moTa.trim(), tep: f.__tep };
       const truoc = thanhTich().filter((y) => y.mo).length;
       if (x) Object.assign(x, o); else D.giai.push(o);
       luu(); ve(); baoThanhTich(truoc);
-    });
+    }, undefined, { tep: x?.tep || [] });
   }
 
   // =====================================================================
@@ -873,16 +989,16 @@
           <div class="dau-the"><h2>${esc(tieuDeMuc(muc, x))}</h2>
             <div class="hanh-dong"><button class="nut-icon" data-sua="${x.id}" aria-label="${t('sua')}">✎</button><button class="nut-icon" data-xoa="${x.id}" aria-label="${t('xoa')}">🗑</button></div></div>
           <p class="chu-nho">${fmtNgay(x.ngay)}</p>
-          <dl>${muc.truong.filter((tr) => tr !== trTieuDe && hienGiaTri(tr, x.gt[tr.id])).map((tr) => `<div class="${tr.kieu === 'van-ban' ? 'rong' : ''}"><dt>${esc(tr.ten)}</dt><dd>${hienGiaTri(tr, x.gt[tr.id])}</dd></div>`).join('')}</dl>
+          <dl>${muc.truong.filter((tr) => tr !== trTieuDe && hienGiaTri(tr, x.gt[tr.id])).map((tr) => `<div class="${tr.kieu === 'van-ban' ? 'rong' : ''}"><dt>${esc(tr.ten)}</dt><dd>${hienGiaTri(tr, x.gt[tr.id])}</dd></div>`).join('')}</dl>${htmlTepHien(x)}
         </article>`).join('')}</div>` : `<div id="m-ds">${trong(esc(muc.bieu), muc.muc.length ? t('khong-thay') : t('muc.trong'))}</div>`;
       $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopMucGhi(muc, muc.muc.find((x) => x.id === n.dataset.sua))));
-      $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { muc.muc = muc.muc.filter((x) => x.id !== n.dataset.xoa); luu(); ve(); })));
+      $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { muc.muc = boTep(muc.muc, (x) => x.id === n.dataset.xoa); luu(); ve(); })));
     };
     $('#m-tim').addEventListener('input', (e) => { b.tim = e.target.value; veDs(); });
     $('#m-sx').addEventListener('change', (e) => { b.sx = e.target.value; veDs(); });
     $('#m-them').addEventListener('click', () => hopMucGhi(muc));
     $('#m-sua-muc').addEventListener('click', () => hopMuc(muc));
-    $('#m-xoa-muc').addEventListener('click', () => xacNhan(t('muc.xoa-hoi', { ten: esc(muc.ten) }), () => { D.muc = D.muc.filter((x) => x.id !== muc.id); luu(); location.hash = '#/tong-quan'; }));
+    $('#m-xoa-muc').addEventListener('click', () => xacNhan(t('muc.xoa-hoi', { ten: esc(muc.ten) }), () => { muc.muc.forEach(xoaTepCua); D.muc = D.muc.filter((x) => x.id !== muc.id); luu(); location.hash = '#/tong-quan'; }));
     veDs();
   }
 
@@ -905,9 +1021,9 @@
       const gt = {};
       muc.truong.forEach((tr) => { const v = f['f-' + tr.id]; if (v !== undefined && v !== '' && !(tr.kieu === 'sao' && v === '0')) gt[tr.id] = String(v).trim(); });
       const truoc = thanhTich().filter((y) => y.mo).length;
-      if (x) Object.assign(x, { gt, ngay: f.__ngay || homNay() }); else muc.muc.push({ id: uid(), ngay: f.__ngay || homNay(), gt });
+      if (x) Object.assign(x, { gt, ngay: f.__ngay || homNay(), tep: f.__tep }); else muc.muc.push({ id: uid(), ngay: f.__ngay || homNay(), gt, tep: f.__tep });
       luu(); ve(); baoThanhTich(truoc);
-    });
+    }, undefined, { tep: x?.tep || [] });
   }
 
   function veThanhTich(m) {
