@@ -76,7 +76,7 @@
   }
 
   // ------------------------------------------------------------ dữ liệu
-  const vide = () => ({ web: [], phim: [], album: [], quocGia: [] });
+  const vide = () => ({ web: [], phim: [], album: [], quocGia: [], giai: [], muc: [] });
   let D = vide();
   let soAnh = 0;
   const taiDuLieu = () => { D = Object.assign(vide(), lire('d.' + actuel().id, {})); };
@@ -223,9 +223,10 @@
   // =====================================================================
   //  KHUNG ỨNG DỤNG
   // =====================================================================
-  const TABS = [['tong-quan', '✦'], ['web', '📖'], ['phim', '🎬'], ['album', '📷'], ['du-lich', '🌏'], ['thanh-tich', '🏆']];
+  const TABS = [['tong-quan', '✦'], ['web', '📖'], ['phim', '🎬'], ['album', '📷'], ['du-lich', '🌏'], ['giai', '🥇'], ['thanh-tich', '🏆']];
   function duongDan() {
     const [tab, id] = location.hash.replace(/^#\/?/, '').split('/');
+    if (tab === 'muc' && D.muc.some((x) => x.id === id)) return { tab, id };
     return { tab: TABS.some((x) => x[0] === tab) ? tab : 'tong-quan', id };
   }
 
@@ -234,7 +235,8 @@
     const p = actuel();
     if (!p) { vePortal(); return; }
     const { tab, id } = duongDan();
-    document.title = `${t('tab.' + tab)} · Preciosa`;
+    const mucHienTai = tab === 'muc' ? D.muc.find((x) => x.id === id) : null;
+    document.title = `${mucHienTai ? mucHienTai.ten : t('tab.' + tab)} · Preciosa`;
     goc.innerHTML = `
       <header class="dau kinh">
         <a class="thuong-hieu" href="#/tong-quan"><span class="logo" aria-hidden="true">💎</span><span class="ten-site">Preciosa</span></a>
@@ -246,12 +248,15 @@
       </header>
       <nav class="tab kinh" aria-label="${t('dieu-huong')}">
         ${TABS.map(([k, b]) => `<a href="#/${k}" ${k === tab ? 'aria-current="page"' : ''}><span aria-hidden="true">${b}</span> ${t('tab.' + k)}</a>`).join('')}
+        ${D.muc.map((x) => `<a href="#/muc/${x.id}" ${tab === 'muc' && id === x.id ? 'aria-current="page"' : ''}><span aria-hidden="true">${esc(x.bieu)}</span> ${esc(x.ten)}</a>`).join('')}
+        <button type="button" class="tab-them" id="tab-them" title="${t('muc.tao')}"><span aria-hidden="true">＋</span> ${t('muc.tao-ngan')}</button>
       </nav>
       <main id="noi-dung" tabindex="-1"></main>`;
     ganChung();
     $('#nut-ho-so').addEventListener('click', hopHoSo);
+    $('#tab-them').addEventListener('click', () => hopMuc());
     const m = $('#noi-dung');
-    ({ 'tong-quan': veTongQuan, web: veWeb, phim: vePhim, album: id ? veMotAlbum : veAlbum, 'du-lich': veDuLich, 'thanh-tich': veThanhTich })[tab](m, id);
+    ({ 'tong-quan': veTongQuan, web: veWeb, phim: vePhim, album: id ? veMotAlbum : veAlbum, 'du-lich': veDuLich, giai: veGiai, muc: veMuc, 'thanh-tich': veThanhTich })[tab](m, id);
   }
 
   // ------------------------------------------------------------ hộp thoại chung
@@ -345,6 +350,8 @@
       web: D.web.length, phim: D.phim.length, anh: soAnh, album: D.album.length, qg: D.quocGia.length, chau: chau.size,
       phim10: D.phim.filter((p) => +p.diem >= 10).length,
       nhanXet: D.phim.filter((p) => (p.ghiChu || '').trim().length >= 20).length,
+      giai: D.giai.length, giaiNhat: D.giai.filter((g) => g.hang === 'nhat' || g.hang === 'dac-biet').length,
+      mucTao: D.muc.length, mucGhi: D.muc.reduce((n, x) => n + x.muc.length, 0),
       toanDien: [D.web.length, D.phim.length, soAnh, D.quocGia.length].filter((n) => n > 0).length,
     };
   }
@@ -355,6 +362,8 @@
     ['anh1', '📸', 'anh', 1], ['anh100', '🖼️', 'anh', 100], ['album5', '📚', 'album', 5],
     ['qg1', '🛂', 'qg', 1], ['qg5', '🧭', 'qg', 5], ['qg10', '🗺️', 'qg', 10], ['qg25', '✈️', 'qg', 25], ['qg50', '🌐', 'qg', 50],
     ['chau3', '🏔️', 'chau', 3], ['chau6', '🌍', 'chau', 6], ['toan-dien', '💎', 'toanDien', 4],
+    ['giai1', '🎖️', 'giai', 1], ['giai5', '🏅', 'giai', 5], ['giai10', '🏆', 'giai', 10], ['giai-vang', '🥇', 'giaiNhat', 1],
+    ['sang-tao', '🧩', 'mucTao', 1], ['suu-tam', '🗂️', 'mucGhi', 25],
   ];
   function thanhTich() {
     const s = thongKe();
@@ -362,7 +371,7 @@
   }
   function capDo() {
     const s = thongKe(), tt = thanhTich().filter((x) => x.mo).length;
-    const diem = s.web + s.phim * 2 + Math.floor(s.anh / 5) + s.qg * 5 + tt * 10;
+    const diem = s.web + s.phim * 2 + Math.floor(s.anh / 5) + s.qg * 5 + s.giai * 8 + s.mucGhi + tt * 10;
     const BUOC = 40;
     return { diem, cap: Math.floor(diem / BUOC) + 1, trongCap: diem % BUOC, buoc: BUOC };
   }
@@ -377,6 +386,8 @@
       ...D.phim.map((x) => ({ ngay: x.ngay, bieu: '🎬', chu: `${esc(x.ten)} · <b>${fmtSo(+x.diem)}</b>/10`, loai: t('tab.phim') })),
       ...D.quocGia.map((x) => { const q = QuocGia.tim(x.ma, langue); return { ngay: x.ngay, bieu: q ? htmlCo(q.ma) : '🌏', chu: esc(q?.ten || x.ma), loai: t('tab.du-lich') }; }),
       ...D.album.map((x) => ({ ngay: x.ngay, bieu: '📷', chu: esc(x.ten), loai: t('tab.album') })),
+      ...D.muc.flatMap((m) => m.muc.map((x) => ({ ngay: x.ngay, bieu: esc(m.bieu), chu: esc(tieuDeMuc(m, x)), loai: esc(m.ten) }))),
+      ...D.giai.map((x) => ({ ngay: x.ngay, bieu: HANG_GIAI[x.hang] || '🏅', chu: `${esc(x.ten)} · ${t('hang.' + x.hang)}`, loai: t('tab.giai') })),
     ].sort((a, b) => (b.ngay || '').localeCompare(a.ngay || '')).slice(0, 8);
     const top = [...D.phim].sort((a, b) => b.diem - a.diem).slice(0, 3);
     m.innerHTML = `
@@ -385,7 +396,7 @@
         <a class="cap-nho" href="#/thanh-tich" aria-label="${t('tt.cap', { n: cd.cap })}"><span>${t('tt.cap-ngan')}</span><b>${cd.cap}</b></a>
       </section>
       <div class="so-lieu">
-        ${[['web', '📖', s.web], ['phim', '🎬', s.phim], ['album', '📷', s.anh, 'tq.anh'], ['du-lich', '🌏', s.qg, 'tq.qg'], ['thanh-tich', '🏆', `${tt.filter((x) => x.mo).length}/${tt.length}`]].map(([k, b, n, nhan]) =>
+        ${[['web', '📖', s.web], ['phim', '🎬', s.phim], ['album', '📷', s.anh, 'tq.anh'], ['du-lich', '🌏', s.qg, 'tq.qg'], ['giai', '🥇', s.giai, 'tq.giai'], ['thanh-tich', '🏆', `${tt.filter((x) => x.mo).length}/${tt.length}`]].map(([k, b, n, nhan]) =>
           `<a class="the-so kinh" href="#/${k}"><span class="b" aria-hidden="true">${b}</span><span class="so">${n}</span><span class="nhan">${t(nhan || 'tab.' + k)}</span></a>`).join('')}
       </div>
       <div class="hai-cot">
@@ -403,7 +414,7 @@
   // =====================================================================
   //  WEB ĐÃ ĐỌC
   // =====================================================================
-  const bo = { web: { tim: '', sx: 'moi', the: '' }, phim: { tim: '', sx: 'diem', loai: '' } };
+  const bo = { web: { tim: '', sx: 'moi', the: '' }, phim: { tim: '', sx: 'diem', loai: '' }, giai: { lv: '' } };
   function veWeb(m) {
     const b = bo.web;
     const tags = [...new Set(D.web.flatMap((x) => x.the || []))].sort();
@@ -720,6 +731,185 @@
   // =====================================================================
   //  THÀNH TÍCH
   // =====================================================================
+  // =====================================================================
+  //  GIẢI THƯỞNG
+  // =====================================================================
+  const HANG_GIAI = { 'dac-biet': '🏆', nhat: '🥇', nhi: '🥈', ba: '🥉', 'khuyen-khich': '🎖️', 'tham-gia': '📜' };
+  const LINH_VUC = ['hoc-tap', 'the-thao', 'nghe-thuat', 'cong-viec', 'cong-dong', 'khac'];
+  function veGiai(m) {
+    const b = bo.giai;
+    const ds = D.giai.filter((g) => !b.lv || g.linhVuc === b.lv).sort((a, c) => (c.ngay || '').localeCompare(a.ngay || ''));
+    const nam = [...new Set(ds.map((g) => (g.ngay || '').slice(0, 4)))];
+    const dem = (h) => D.giai.filter((g) => g.hang === h).length;
+    m.innerHTML = `
+      <div class="thanh-cong-cu">
+        <h1>🥇 ${t('tab.giai')} <span class="dem">${D.giai.length}</span></h1>
+        <label class="an-nhan"><span class="an-di">${t('giai.linh-vuc')}</span><select class="loc" id="g-lv"><option value="">${t('giai.moi-linh-vuc')}</option>
+          ${LINH_VUC.map((k) => `<option value="${k}" ${b.lv === k ? 'selected' : ''}>${t('lv.' + k)}</option>`).join('')}</select></label>
+        <button class="nut" id="g-them">＋ ${t('giai.them')}</button>
+      </div>
+      ${D.giai.length ? `<div class="tu-huy-chuong kinh" aria-label="${t('giai.tong')}">
+        ${Object.keys(HANG_GIAI).map((h) => `<div><span aria-hidden="true">${HANG_GIAI[h]}</span><b>${dem(h)}</b><small>${t('hang.' + h)}</small></div>`).join('')}
+      </div>` : ''}
+      ${ds.length ? nam.map((y) => `<h2 class="nam-giai">${esc(y || '—')}</h2>
+        <div class="luoi">${ds.filter((g) => (g.ngay || '').slice(0, 4) === y).map((g) => `
+          <article class="the-giai kinh hang-${g.hang}">
+            <div class="huy" aria-hidden="true">${HANG_GIAI[g.hang] || '🏅'}</div>
+            <div class="than">
+              <p class="hang-chu">${t('hang.' + g.hang)}</p>
+              <h3>${esc(g.ten)}</h3>
+              <p class="chu-nho">${g.toChuc ? esc(g.toChuc) + ' · ' : ''}${fmtNgay(g.ngay)}</p>
+              <span class="nhan-the">${t('lv.' + (g.linhVuc || 'khac'))}</span>
+              ${g.moTa ? `<p class="ghi-chu">${esc(g.moTa)}</p>` : ''}
+              ${/^https?:\/\//i.test(g.lienKet || '') ? `<p><a href="${esc(g.lienKet)}" target="_blank" rel="noopener noreferrer">🔗 ${t('giai.xem')}</a></p>` : ''}
+            </div>
+            <div class="hanh-dong"><button class="nut-icon" data-sua="${g.id}" aria-label="${t('sua')} : ${esc(g.ten)}">✎</button><button class="nut-icon" data-xoa="${g.id}" aria-label="${t('xoa')} : ${esc(g.ten)}">🗑</button></div>
+          </article>`).join('')}</div>`).join('') : trong('🥇', D.giai.length ? t('khong-thay') : t('giai.trong'))}`;
+    $('#g-lv').addEventListener('change', (e) => { b.lv = e.target.value; ve(); });
+    $('#g-them').addEventListener('click', () => hopGiai());
+    $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopGiai(D.giai.find((x) => x.id === n.dataset.sua))));
+    $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.giai = D.giai.filter((x) => x.id !== n.dataset.xoa); luu(); ve(); })));
+  }
+  function hopGiai(x) {
+    moHop(x ? t('giai.sua') : t('giai.them'), `
+      <label>${t('giai.ten')}<input name="ten" required value="${esc(x?.ten || '')}" placeholder="${t('giai.ten-vd')}"></label>
+      <label>${t('giai.to-chuc')}<input name="toChuc" value="${esc(x?.toChuc || '')}"></label>
+      <div class="hang-truong">
+        <label>${t('giai.hang')}<select name="hang">${Object.keys(HANG_GIAI).map((h) => `<option value="${h}" ${(x?.hang || 'nhat') === h ? 'selected' : ''}>${HANG_GIAI[h]} ${t('hang.' + h)}</option>`).join('')}</select></label>
+        <label>${t('giai.linh-vuc')}<select name="linhVuc">${LINH_VUC.map((k) => `<option value="${k}" ${(x?.linhVuc || 'hoc-tap') === k ? 'selected' : ''}>${t('lv.' + k)}</option>`).join('')}</select></label>
+      </div>
+      <label>${t('giai.ngay')}<input name="ngay" type="date" value="${esc(x?.ngay || homNay())}"></label>
+      <label>${t('giai.lien-ket')}<input name="lienKet" type="url" placeholder="https://…" value="${esc(x?.lienKet || '')}"></label>
+      <label>${t('giai.mo-ta')}<textarea name="moTa">${esc(x?.moTa || '')}</textarea></label>`, (f) => {
+      const o = { id: x?.id || uid(), ten: f.ten.trim(), toChuc: f.toChuc.trim(), hang: f.hang, linhVuc: f.linhVuc, ngay: f.ngay || homNay(), lienKet: f.lienKet.trim(), moTa: f.moTa.trim() };
+      const truoc = thanhTich().filter((y) => y.mo).length;
+      if (x) Object.assign(x, o); else D.giai.push(o);
+      luu(); ve(); baoThanhTich(truoc);
+    });
+  }
+
+  // =====================================================================
+  //  RUBRIQUES PERSONNALISÉES : l'utilisateur choisit le nom, l'icône et les champs.
+  //  D.muc = [{ id, ten, bieu, truong: [{ id, ten, kieu, chon: [] }], muc: [{ id, ngay, gt: { idTruong: valeur } }] }]
+  // =====================================================================
+  const KIEU = ['chu', 'van-ban', 'so', 'ngay', 'sao', 'lien-ket', 'chon', 'co-khong'];
+  const BIEU_MUC = ['📌', '📚', '🎵', '🎮', '🍜', '🏃', '🌱', '🎨', '✍️', '🎤', '🧁', '💡', '🎁', '🐾', '🏅', '🗒️'];
+  const tieuDeMuc = (m, x) => { const tr = m.truong.find((y) => y.kieu === 'chu') || m.truong[0]; return (tr && x.gt[tr.id]) || fmtNgay(x.ngay); };
+  const bo2 = {};
+
+  function hopMuc(m) {
+    const truong = m ? m.truong : [{ id: uid(), ten: t('muc.truong-mac-dinh'), kieu: 'chu', chon: [] }];
+    const dong = (tr) => `<div class="dong-truong" data-id="${tr.id || ''}">
+        <label>${t('muc.ten-truong')}<input class="tr-ten" required maxlength="40" value="${esc(tr.ten || '')}"></label>
+        <label>${t('muc.kieu')}<select class="tr-kieu">${KIEU.map((k) => `<option value="${k}" ${tr.kieu === k ? 'selected' : ''}>${t('kieu.' + k)}</option>`).join('')}</select></label>
+        <label class="tr-chon-nhan" ${tr.kieu === 'chon' ? '' : 'hidden'}>${t('muc.lua-chon')}<input class="tr-chon" value="${esc((tr.chon || []).join(', '))}" placeholder="${t('muc.lua-chon-vd')}"></label>
+        <button type="button" class="nut-icon tr-xoa" aria-label="${t('muc.xoa-truong')}">✕</button>
+      </div>`;
+    moHop(m ? t('muc.sua') : t('muc.tao'), `
+      <p class="nhat nho">${t('muc.giai-thich')}</p>
+      <label>${t('muc.ten')}<input name="ten" required maxlength="30" value="${esc(m?.ten || '')}" placeholder="${t('muc.ten-vd')}"></label>
+      <fieldset class="chon-av"><legend>${t('cong.bieu-tuong')}</legend>
+        ${BIEU_MUC.map((a, i) => `<label><input type="radio" name="bieu" value="${a}" ${(m ? m.bieu === a : !i) ? 'checked' : ''}><span>${a}</span></label>`).join('')}
+      </fieldset>
+      <fieldset class="khung-truong"><legend>${t('muc.truong')}</legend>
+        <div id="ds-truong">${truong.map(dong).join('')}</div>
+        <button type="button" class="nut nhe" id="them-truong">＋ ${t('muc.them-truong')}</button>
+      </fieldset>`, (f) => {
+      const rows = $$('.dong-truong', bm);
+      if (!rows.length) { toast(t('muc.can-truong')); return false; }
+      const tr = rows.map((d) => ({ id: d.dataset.id || uid(), ten: $('.tr-ten', d).value.trim(), kieu: $('.tr-kieu', d).value, chon: $('.tr-chon', d).value.split(',').map((x) => x.trim()).filter(Boolean) }));
+      const o = { ten: f.ten.trim(), bieu: f.bieu || '📌', truong: tr };
+      const truoc = thanhTich().filter((y) => y.mo).length;
+      if (m) { Object.assign(m, o); luu(); ve(); toast(t('da-luu')); }
+      else { const id = uid(); D.muc.push({ id, ...o, muc: [] }); luu(); location.hash = '#/muc/' + id; baoThanhTich(truoc); }
+    });
+    const ds = $('#ds-truong', bm);
+    const gan = (d) => {
+      $('.tr-xoa', d).addEventListener('click', () => d.remove());
+      $('.tr-kieu', d).addEventListener('change', (e) => { $('.tr-chon-nhan', d).hidden = e.target.value !== 'chon'; });
+    };
+    $$('.dong-truong', ds).forEach(gan);
+    $('#them-truong', bm).addEventListener('click', () => {
+      ds.insertAdjacentHTML('beforeend', dong({ ten: '', kieu: 'chu', chon: [] }));
+      const d = ds.lastElementChild; gan(d); $('.tr-ten', d).focus();
+    });
+  }
+
+  function hienGiaTri(tr, v) {
+    if (v === undefined || v === null || v === '') return '';
+    switch (tr.kieu) {
+      case 'sao': return htmlSao(+v);
+      case 'ngay': return esc(fmtNgay(v));
+      case 'so': return esc(fmtSo(+v, 2));
+      case 'co-khong': return v === '1' || v === true ? '✓ ' + t('co') : '✗ ' + t('khong');
+      case 'lien-ket': return /^https?:\/\//i.test(v) ? `<a href="${esc(v)}" target="_blank" rel="noopener noreferrer">${esc(v.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40))}</a>` : esc(v);
+      default: return esc(v);
+    }
+  }
+
+  function veMuc(m, id) {
+    const muc = D.muc.find((x) => x.id === id);
+    const b = (bo2[id] ||= { tim: '', sx: 'moi' });
+    const trTieuDe = muc.truong.find((y) => y.kieu === 'chu') || muc.truong[0];
+    const coSao = muc.truong.find((y) => y.kieu === 'sao');
+    m.innerHTML = `
+      <div class="thanh-cong-cu">
+        <h1><span aria-hidden="true">${esc(muc.bieu)}</span> ${esc(muc.ten)} <span class="dem">${muc.muc.length}</span></h1>
+        <label class="an-nhan"><span class="an-di">${t('tim')}</span><input type="search" class="tim" id="m-tim" placeholder="${t('tim')}…" value="${esc(b.tim)}"></label>
+        <label class="an-nhan"><span class="an-di">${t('sap-xep')}</span><select class="loc" id="m-sx">
+          ${['moi', 'cu', 'ten'].concat(coSao ? ['sao'] : []).map((k) => `<option value="${k}" ${b.sx === k ? 'selected' : ''}>${t('sx.' + k)}</option>`).join('')}</select></label>
+        <button class="nut nhe" id="m-sua-muc">⚙ ${t('muc.sua-ngan')}</button>
+        <button class="nut" id="m-them">＋ ${t('muc.them-muc')}</button>
+      </div>
+      <div class="luoi" id="m-ds"></div>
+      <p class="xoa-muc"><button class="nut nguy" id="m-xoa-muc">🗑 ${t('muc.xoa')}</button></p>`;
+    const veDs = () => {
+      const q = b.tim.toLowerCase();
+      const ds = muc.muc.filter((x) => !q || Object.values(x.gt).join(' ').toLowerCase().includes(q));
+      ds.sort({ moi: (a, c) => (c.ngay || '').localeCompare(a.ngay || ''), cu: (a, c) => (a.ngay || '').localeCompare(c.ngay || ''),
+        ten: (a, c) => String(tieuDeMuc(muc, a)).localeCompare(String(tieuDeMuc(muc, c)), langue), sao: (a, c) => (+c.gt[coSao?.id] || 0) - (+a.gt[coSao?.id] || 0) }[b.sx]);
+      $('#m-ds').outerHTML = ds.length ? `<div class="luoi" id="m-ds">${ds.map((x) => `
+        <article class="the-muc kinh">
+          <div class="dau-the"><h2>${esc(tieuDeMuc(muc, x))}</h2>
+            <div class="hanh-dong"><button class="nut-icon" data-sua="${x.id}" aria-label="${t('sua')}">✎</button><button class="nut-icon" data-xoa="${x.id}" aria-label="${t('xoa')}">🗑</button></div></div>
+          <p class="chu-nho">${fmtNgay(x.ngay)}</p>
+          <dl>${muc.truong.filter((tr) => tr !== trTieuDe && hienGiaTri(tr, x.gt[tr.id])).map((tr) => `<div class="${tr.kieu === 'van-ban' ? 'rong' : ''}"><dt>${esc(tr.ten)}</dt><dd>${hienGiaTri(tr, x.gt[tr.id])}</dd></div>`).join('')}</dl>
+        </article>`).join('')}</div>` : `<div id="m-ds">${trong(esc(muc.bieu), muc.muc.length ? t('khong-thay') : t('muc.trong'))}</div>`;
+      $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopMucGhi(muc, muc.muc.find((x) => x.id === n.dataset.sua))));
+      $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { muc.muc = muc.muc.filter((x) => x.id !== n.dataset.xoa); luu(); ve(); })));
+    };
+    $('#m-tim').addEventListener('input', (e) => { b.tim = e.target.value; veDs(); });
+    $('#m-sx').addEventListener('change', (e) => { b.sx = e.target.value; veDs(); });
+    $('#m-them').addEventListener('click', () => hopMucGhi(muc));
+    $('#m-sua-muc').addEventListener('click', () => hopMuc(muc));
+    $('#m-xoa-muc').addEventListener('click', () => xacNhan(t('muc.xoa-hoi', { ten: esc(muc.ten) }), () => { D.muc = D.muc.filter((x) => x.id !== muc.id); luu(); location.hash = '#/tong-quan'; }));
+    veDs();
+  }
+
+  function hopMucGhi(muc, x) {
+    const o = (tr) => {
+      const v = x?.gt[tr.id] ?? '', n = 'f-' + tr.id;
+      switch (tr.kieu) {
+        case 'van-ban': return `<label>${esc(tr.ten)}<textarea name="${n}">${esc(v)}</textarea></label>`;
+        case 'so': return `<label>${esc(tr.ten)}<input name="${n}" type="number" step="any" value="${esc(v)}"></label>`;
+        case 'ngay': return `<label>${esc(tr.ten)}<input name="${n}" type="date" value="${esc(v)}"></label>`;
+        case 'lien-ket': return `<label>${esc(tr.ten)}<input name="${n}" type="url" placeholder="https://…" value="${esc(v)}"></label>`;
+        case 'sao': return htmlChonSao(n, +v || 0).replace(`<legend>${t('danh-gia')}</legend>`, `<legend>${esc(tr.ten)}</legend>`);
+        case 'chon': return `<label>${esc(tr.ten)}<select name="${n}"><option value="">—</option>${tr.chon.map((c) => `<option ${c === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>`;
+        case 'co-khong': return `<label class="hang-co"><input type="checkbox" name="${n}" value="1" ${v === '1' ? 'checked' : ''}> ${esc(tr.ten)}</label>`;
+        default: return `<label>${esc(tr.ten)}<input name="${n}" maxlength="200" value="${esc(v)}"></label>`;
+      }
+    };
+    moHop(`${esc(muc.bieu)} ${x ? t('sua') : t('muc.them-muc')}`, muc.truong.map(o).join('') + `
+      <label>${t('ngay')}<input name="__ngay" type="date" value="${esc(x?.ngay || homNay())}"></label>`, (f) => {
+      const gt = {};
+      muc.truong.forEach((tr) => { const v = f['f-' + tr.id]; if (v !== undefined && v !== '' && !(tr.kieu === 'sao' && v === '0')) gt[tr.id] = String(v).trim(); });
+      const truoc = thanhTich().filter((y) => y.mo).length;
+      if (x) Object.assign(x, { gt, ngay: f.__ngay || homNay() }); else muc.muc.push({ id: uid(), ngay: f.__ngay || homNay(), gt });
+      luu(); ve(); baoThanhTich(truoc);
+    });
+  }
+
   function veThanhTich(m) {
     const tt = thanhTich(), cd = capDo(), mo = tt.filter((x) => x.mo).length;
     m.innerHTML = `

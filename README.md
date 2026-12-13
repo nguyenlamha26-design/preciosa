@@ -1,9 +1,10 @@
 # Preciosa
 
-Journal personnel en glassmorphisme : pages web lues, films vus (note sur 10, podium et classement personnel), albums photo, pays visités (carte de drapeaux, progression par continent) et 21 trophées avec niveaux d'expérience.
+Journal personnel en glassmorphisme : pages web lues, films vus (note sur 10, podium et classement personnel), albums photo, pays visités (carte de drapeaux, progression par continent), prix remportés (vitrine de médailles par année), rubriques personnalisées et 27 trophées avec niveaux d'expérience.
 
 En ligne : https://nguyenlamha26-design.github.io/preciosa/
 
+- **Rubriques personnalisées** : bouton « + Rubrique » dans les onglets ; nom, icône et champs au choix (texte court ou long, nombre, date, étoiles, lien, liste de choix, oui/non).
 - **Langues** : vietnamien, français, anglais (`i18n.js`).
 - **Thèmes** : Crépuscule, Océan, Forêt, Lavande, Ambre, Nuit (`styles.css`, attribut `data-theme`).
 - **Profils** : portail de connexion ; chaque profil a un nom, un avatar et un code secret gardé haché (SHA-256 salé). Accès invité possible.
