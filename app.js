@@ -57,8 +57,9 @@
     $('#lien-evitement').textContent = t('evitement');
   }
 
-  // ------------------------------------------------------------ hồ sơ (comptes)
+  // ------------------------------------------------------------ comptes
   const AVATARS = ['💎', '🌸', '🦋', '🌙', '⭐', '🍀', '🐱', '🦊', '🌊', '🎬', '📚', '✈️', '🌻', '🐼', '🎧', '☕'];
+  // Anciens profils locaux (avant les comptes en ligne) : code haché, gardés pour pouvoir les ouvrir et les importer.
   async function hacher(code, sel) {
     const o = new TextEncoder().encode(sel + ':' + code);
     if (window.crypto && crypto.subtle) {
@@ -69,20 +70,135 @@
     return 'f' + (h >>> 0).toString(16);
   }
   const profils = () => lire('profils', []);
+
+  // Comptes en ligne : Supabase (même projet que l'Univers créatif), par l'API REST, sans bibliothèque.
+  // La clé est la clé publique, faite pour le navigateur ; la sécurité vient des règles RLS (voir supabase.sql).
+  const SB = { url: 'https://zcqrcxnudltzxeuuaidl.supabase.co', key: 'sb_publishable_QkfPwvBMJ1iA__2I-u6hJg_0mdyRDll', kho: 'preciosa' };
+  let phien = lire('auth', null);
+  const ganPhien = (s) => { phien = s; if (s) ecrire('auth', s); else effacer('auth'); };
+  const hetHan = (s) => Object.assign({}, phien && phien.user ? { user: phien.user } : {}, s, { expires_at: +s.expires_at || Math.floor(Date.now() / 1000) + (+s.expires_in || 3600) });
+  async function api(duong, { methode = 'GET', corps, xacThuc = true, dau = {}, tho = false } = {}) {
+    const h = { apikey: SB.key, ...dau };
+    if (xacThuc && phien) h.Authorization = 'Bearer ' + phien.access_token;
+    let than = corps;
+    if (corps !== undefined && !(corps instanceof Blob)) { h['Content-Type'] = 'application/json'; than = JSON.stringify(corps); }
+    const r = await fetch(SB.url + duong, { method: methode, headers: h, body: than });
+    if (tho && r.ok) return r;
+    const txt = await r.text();
+    let j = null; try { j = txt ? JSON.parse(txt) : null; } catch (e) { /* vide */ }
+    if (!r.ok) { const e = new Error((j && (j.msg || j.error_description || j.message || j.error)) || 'HTTP ' + r.status); e.ma = r.status; throw e; }
+    return j;
+  }
+  function dichLoi(e) {
+    const m = String((e && e.message) || e);
+    if (/Invalid login credentials/i.test(m)) return t('tk.loi.sai');
+    if (/Email not confirmed/i.test(m)) return t('tk.loi.chua-xac-nhan');
+    if (/already registered|already exists|already been registered/i.test(m)) return t('tk.loi.da-co');
+    if (/at least 6|Password should/i.test(m)) return t('tk.loi.mk-ngan');
+    if (/rate limit|too many|security purposes/i.test(m)) return t('tk.loi.nhieu');
+    if (/Failed to fetch|NetworkError|Load failed|network/i.test(m)) return t('tk.loi.mang');
+    if (/preciosa_journaux|Could not find the table|Bucket not found|bucket/i.test(m)) return t('tk.loi.chua-cai');
+    return m;
+  }
+  async function phienHopLe() {
+    if (!phien) return null;
+    if (phien.expires_at - 60 > Date.now() / 1000) return phien;
+    try { ganPhien(hetHan(await api('/auth/v1/token?grant_type=refresh_token', { methode: 'POST', xacThuc: false, corps: { refresh_token: phien.refresh_token } }))); }
+    catch (e) { if (e.ma >= 400 && e.ma < 500) ganPhien(null); return null; }
+    return phien;
+  }
+  const veLai = () => location.origin + location.pathname;
+  const Cloud = {
+    async dangNhap(email, mk) { ganPhien(hetHan(await api('/auth/v1/token?grant_type=password', { methode: 'POST', xacThuc: false, corps: { email, password: mk } }))); },
+    async dangKy(email, mk, ten, avatar) {
+      const r = await api('/auth/v1/signup?redirect_to=' + encodeURIComponent(veLai()), { methode: 'POST', xacThuc: false, corps: { email, password: mk, data: { preciosa_ten: ten, preciosa_avatar: avatar } } });
+      if (r && r.access_token) { ganPhien(hetHan(r)); return true; }
+      if (r && Array.isArray(r.identities) && !r.identities.length) throw new Error('already registered');
+      return false;
+    },
+    quenMk: (email) => api('/auth/v1/recover?redirect_to=' + encodeURIComponent(veLai()), { methode: 'POST', xacThuc: false, corps: { email } }),
+    async doiMk(mk) { await phienHopLe(); await api('/auth/v1/user', { methode: 'PUT', corps: { password: mk } }); },
+    async dangXuat() { try { await phienHopLe(); await api('/auth/v1/logout', { methode: 'POST' }); } catch (e) { /* déjà déconnecté */ } ganPhien(null); },
+    async lay() { await phienHopLe(); const r = await api(`/rest/v1/preciosa_journaux?user_id=eq.${phien.user.id}&select=ten,avatar,donnees,maj`); return r && r[0]; },
+    async day(dong) { await phienHopLe(); await api('/rest/v1/preciosa_journaux?on_conflict=user_id', { methode: 'POST', dau: { Prefer: 'resolution=merge-duplicates,return=minimal' }, corps: { user_id: phien.user.id, ...dong } }); },
+    async xoaJournal() { await phienHopLe(); await api(`/rest/v1/preciosa_journaux?user_id=eq.${phien.user.id}`, { methode: 'DELETE' }); },
+    duong: (id) => `${phien.user.id}/${id}`,
+    async taiLen(id, blob) { await phienHopLe(); await api(`/storage/v1/object/${SB.kho}/${Cloud.duong(id)}`, { methode: 'POST', corps: blob, dau: { 'Content-Type': blob.type || 'application/octet-stream', 'x-upsert': 'true' } }); },
+    async taiVe(id) { await phienHopLe(); return (await api(`/storage/v1/object/authenticated/${SB.kho}/${Cloud.duong(id)}`, { tho: true })).blob(); },
+    async xoaTep(ids) { if (!ids.length) return; await phienHopLe(); await api(`/storage/v1/object/${SB.kho}`, { methode: 'DELETE', corps: { prefixes: ids.map(Cloud.duong) } }); },
+    async dsTep() { await phienHopLe(); return ((await api(`/storage/v1/object/list/${SB.kho}`, { methode: 'POST', corps: { prefix: phien.user.id + '/', limit: 10000 } })) || []).map((o) => o.name); },
+  };
+
   function actuel() {
     const id = lire('session', null);
     if (id === 'khach') return { id: 'khach', ten: t('khach'), avatar: '🌟', khach: true };
+    if (id === 'cloud') {
+      if (!phien || !phien.user) return null;
+      const u = phien.user, hs = lire('hs.' + u.id, {}), md = u.user_metadata || {};
+      return { id: u.id, ten: hs.ten || md.preciosa_ten || (u.email || '').split('@')[0], avatar: hs.avatar || md.preciosa_avatar || '💎', email: u.email, cloud: true };
+    }
     return profils().find((p) => p.id === id) || null;
   }
 
-  // ------------------------------------------------------------ dữ liệu
-  const vide = () => ({ web: [], phim: [], album: [], quocGia: [], giai: [], muc: [] });
+  // ------------------------------------------------------------ dữ liệu + synchronisation
+  const vide = () => ({ web: [], phim: [], album: [], quocGia: [], giai: [], muc: [], anh: [] });
   let D = vide();
   let soAnh = 0;
-  const taiDuLieu = () => { D = Object.assign(vide(), lire('d.' + actuel().id, {})); };
-  const luu = () => ecrire('d.' + actuel().id, D);
+  function demAnh() { soAnh = (D.anh || []).length; }
+  const taiDuLieu = () => { D = Object.assign(vide(), lire('d.' + actuel().id, {})); demAnh(); };
+  let henDay = null, trangThai = '', loiDongBo = '';
+  function datTrangThai(k, msg = '') {
+    trangThai = k; loiDongBo = msg;
+    const el = document.getElementById('trang-thai');
+    if (!el) return;
+    el.dataset.k = k;
+    el.innerHTML = `<span aria-hidden="true">${{ cho: '⏳', 'dong-bo': '🔄', xong: '☁️', loi: '⚠️' }[k] || '☁️'}</span><span class="an-di">${t('tk.tt.' + (k || 'xong'))}</span>`;
+    el.title = t('tk.tt.' + (k || 'xong')) + (msg ? ' — ' + msg : '');
+  }
+  function luu() {
+    const p = actuel(); if (!p) return;
+    ecrire('d.' + p.id, D); demAnh();
+    if (p.cloud) { ecrire('maj.' + p.id, new Date().toISOString()); datTrangThai('cho'); clearTimeout(henDay); henDay = setTimeout(day, 1500); }
+  }
+  async function day() {
+    const p = actuel(); clearTimeout(henDay); henDay = null;
+    if (!p || !p.cloud) return;
+    try {
+      datTrangThai('dong-bo');
+      await Cloud.day({ ten: p.ten, avatar: p.avatar, donnees: D, maj: lire('maj.' + p.id, null) || new Date().toISOString() });
+      await guiChoTai();
+      datTrangThai('xong');
+    } catch (e) { datTrangThai('loi', dichLoi(e)); }
+  }
+  // Récupère la version en ligne si elle est plus récente que celle de l'appareil (dernier enregistrement gagnant).
+  async function dongBo({ imLang = false } = {}) {
+    const p = actuel();
+    if (!p || !p.cloud || henDay || hop.open) return;
+    try {
+      datTrangThai('dong-bo');
+      const r = await Cloud.lay();
+      const ml = lire('maj.' + p.id, null);
+      if (r && (r.ten || r.avatar)) ecrire('hs.' + p.id, { ten: r.ten || p.ten, avatar: r.avatar || p.avatar });
+      if (r && (!ml || new Date(r.maj) > new Date(ml))) {
+        if (hop.open) { datTrangThai('xong'); return; }
+        D = Object.assign(vide(), r.donnees || {}); ecrire('d.' + p.id, D); ecrire('maj.' + p.id, r.maj); demAnh();
+        datTrangThai('xong'); ve();
+      } else if (!r || new Date(ml) > new Date(r.maj)) await day();
+      else { await guiChoTai(); datTrangThai('xong'); }
+    } catch (e) { datTrangThai('loi', dichLoi(e)); if (!imLang) toast(dichLoi(e)); }
+  }
+  async function guiChoTai() {
+    const p = actuel(); if (!p || !p.cloud) return;
+    const ds = lire('cho.' + p.id, []); if (!ds.length) return;
+    const con = [];
+    for (const id of ds) { try { const rec = await idb.lay(id); if (rec) await Cloud.taiLen(id, rec.blob); } catch (e) { con.push(id); } }
+    ecrire('cho.' + p.id, con);
+    if (con.length) throw new Error(t('tk.cho-tai', { n: con.length }));
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') dongBo({ imLang: true }); });
+  window.addEventListener('online', () => dongBo({ imLang: true }));
 
-  // ------------------------------------------------------------ ảnh (IndexedDB)
+  // ------------------------------------------------------------ fichiers : cache IndexedDB + stockage en ligne
   let dbP;
   const db = () => (dbP ||= new Promise((ok, ko) => {
     const r = indexedDB.open('preciosa', 2);
@@ -94,29 +210,64 @@
     r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
   }));
   const req = (r) => new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
-  const kho = async (mode) => (await db()).transaction('anh', mode).objectStore('anh');
-  const Anh = {
-    theoAlbum: async (id) => (await req((await kho('readonly')).index('album').getAll(id))).sort((a, b) => a.thuTu - b.thuTu),
-    cuaChu: async (chu) => req((await kho('readonly')).index('chu').getAll(chu)),
-    dem: async (chu) => req((await kho('readonly')).index('chu').count(chu)),
-    lay: async (id) => req((await kho('readonly')).get(id)),
-    luu: async (a) => req((await kho('readwrite')).put(a)),
-    xoa: async (id) => req((await kho('readwrite')).delete(id)),
+  const kho = async (k, mode) => (await db()).transaction(k, mode).objectStore(k);
+  const idb = {
+    async lay(id) { for (const k of ['tep', 'anh']) { const r = await req((await kho(k, 'readonly')).get(id)); if (r) return r; } return null; },
+    luu: async (rec) => req((await kho('tep', 'readwrite')).put(rec)),
+    async xoa(id) { for (const k of ['tep', 'anh']) await req((await kho(k, 'readwrite')).delete(id)); },
+    cuaChu: async (k, chu) => req((await kho(k, 'readonly')).index('chu').getAll(chu)),
   };
-  // Pièces jointes (PDF, images) des éléments : { id, chu, blob }. Les liens restent dans l'élément.
-  const khoT = async (mode) => (await db()).transaction('tep', mode).objectStore('tep');
+  // Tous les fichiers (photos d'album et pièces jointes) : { id, blob }.
   const Tep = {
-    cuaChu: async (chu) => req((await khoT('readonly')).index('chu').getAll(chu)),
-    lay: async (id) => req((await khoT('readonly')).get(id)),
-    luu: async (a) => req((await khoT('readwrite')).put(a)),
-    xoa: async (id) => req((await khoT('readwrite')).delete(id)),
+    async lay(id) {
+      const r = await idb.lay(id).catch(() => null);
+      if (r) return r;
+      const p = actuel();
+      if (p && p.cloud) { try { const blob = await Cloud.taiVe(id); const rec = { id, chu: p.id, blob }; await idb.luu(rec); return rec; } catch (e) { return null; } }
+      return null;
+    },
+    async luu(rec) {
+      const p = actuel();
+      await idb.luu({ id: rec.id, chu: p.id, blob: rec.blob });
+      if (p.cloud) {
+        try { await Cloud.taiLen(rec.id, rec.blob); }
+        catch (e) { ecrire('cho.' + p.id, [...new Set(lire('cho.' + p.id, []).concat(rec.id))]); datTrangThai('loi', dichLoi(e)); }
+      }
+    },
+    async xoa(id) {
+      const p = actuel();
+      await idb.xoa(id).catch(() => {});
+      if (!p) return;
+      ecrire('cho.' + p.id, lire('cho.' + p.id, []).filter((x) => x !== id));
+      if (p.cloud) Cloud.xoaTep([id]).catch(() => {});
+    },
+  };
+  // Photos d'album : métadonnées dans le journal (synchronisées), image dans Tep.
+  const Anh = {
+    theoAlbum: (id) => D.anh.filter((a) => a.albumId === id).sort((a, b) => a.thuTu - b.thuTu),
+    async them(meta, blob) { await Tep.luu({ id: meta.id, blob }); D.anh.push(meta); },
+    xoa(id) { D.anh = D.anh.filter((a) => a.id !== id); return Tep.xoa(id); },
   };
   const xoaTepCua = (x) => (x?.tep || []).forEach((p) => { if (p.loai !== 'lien') Tep.xoa(p.id).catch(() => {}); });
   const boTep = (ds, laNo) => { ds.filter(laNo).forEach(xoaTepCua); return ds.filter((x) => !laNo(x)); };
+  // Identifiants de tous les fichiers d'un journal.
+  const tepCua = (x) => (x.tep || []).filter((p) => p.loai !== 'lien').map((p) => p.id);
+  const idTep = (d) => [...(d.anh || []).map((a) => a.id),
+    ...['web', 'phim', 'quocGia', 'giai'].flatMap((k) => (d[k] || []).flatMap(tepCua)),
+    ...(d.muc || []).flatMap((m) => m.muc.flatMap(tepCua))];
+  // Journal d'un ancien profil local (les métadonnées des photos étaient dans IndexedDB).
+  async function duLieuCu(id) {
+    const raw = lire('d.' + id, {});
+    if (!raw.anh) { try { raw.anh = (await idb.cuaChu('anh', id)).map(({ id: i, albumId, chuThich, ngay, thuTu }) => ({ id: i, albumId, chuThich, ngay, thuTu })); } catch (e) { raw.anh = []; } }
+    return Object.assign(vide(), raw);
+  }
+  async function xoaBanSao(id) {
+    ['d.', 'maj.', 'hs.', 'cho.'].forEach((k) => effacer(k + id));
+    for (const k of ['tep', 'anh']) { try { for (const r of await idb.cuaChu(k, id)) await req((await kho(k, 'readwrite')).delete(r.id)); } catch (e) { /* rien */ } }
+  }
   const urlAnh = new Map();
   const url = (a) => { if (!urlAnh.has(a.id)) urlAnh.set(a.id, URL.createObjectURL(a.blob)); return urlAnh.get(a.id); };
   const xoaUrl = () => { urlAnh.forEach((u) => URL.revokeObjectURL(u)); urlAnh.clear(); };
-  async function demAnh() { try { soAnh = await Anh.dem(actuel().id); } catch (e) { soAnh = 0; } }
 
   async function nenAnh(file) {
     const u = URL.createObjectURL(file);
@@ -159,80 +310,141 @@
   //  CỔNG ĐĂNG NHẬP
   // =====================================================================
   function vePortal() {
-    const ds = profils();
+    const cu = profils();
     document.title = 'Preciosa — ' + t('cong.tieu-de');
     goc.innerHTML = `
       <main class="cong" id="noi-dung">
         <div class="cong-tren">${htmlNgonNgu('nn-cong')}${htmlTheme('theme-cong')}</div>
-        <section class="cong-hop kinh">
+        <section class="cong-hop hep kinh">
           <div class="cong-dau">
             <span class="logo-lon" aria-hidden="true">💎</span>
             <h1>Preciosa</h1>
             <p>${t('cong.cau')}</p>
           </div>
-          <div class="cong-hai">
-            <section aria-labelledby="h-dn">
-              <h2 id="h-dn">🔑 ${t('cong.dang-nhap')}</h2>
-              ${ds.length ? `<div class="ds-ho-so" role="list">${ds.map((p) => `
-                <button class="ho-so kinh-nhe" role="listitem" data-id="${p.id}" aria-pressed="false">
-                  <span class="av" aria-hidden="true">${esc(p.avatar)}</span><span>${esc(p.ten)}</span></button>`).join('')}</div>
-                <form id="f-dn" class="f-cot" hidden>
-                  <label>${t('cong.ma')}<input type="password" id="dn-ma" autocomplete="current-password" required></label>
-                  <button class="nut">${t('cong.vao')}</button>
-                </form>` : `<p class="nhat">${t('cong.chua-co')}</p>`}
-            </section>
-            <section aria-labelledby="h-tao">
-              <h2 id="h-tao">✨ ${t('cong.tao')}</h2>
-              <form id="f-tao" class="f-cot">
-                <label>${t('cong.ten')}<input id="tao-ten" maxlength="30" autocomplete="username" required></label>
-                <label>${t('cong.ma')} <small>(${t('cong.ma-min')})</small><input type="password" id="tao-ma" autocomplete="new-password" minlength="4" required></label>
-                <fieldset class="chon-av"><legend>${t('cong.bieu-tuong')}</legend>
-                  ${AVATARS.map((a, i) => `<label><input type="radio" name="av" value="${a}" ${i ? '' : 'checked'}><span>${a}</span></label>`).join('')}
-                </fieldset>
-                <button class="nut">${t('cong.tao-nut')}</button>
-              </form>
-            </section>
+          <div class="chon-che-do" role="tablist" aria-label="${t('cong.tieu-de')}">
+            <button type="button" role="tab" id="tab-dn" aria-controls="f-dn" aria-selected="true">🔑 ${t('tk.dang-nhap')}</button>
+            <button type="button" role="tab" id="tab-dk" aria-controls="f-dk" aria-selected="false" tabindex="-1">✨ ${t('tk.dang-ky')}</button>
           </div>
+          <form id="f-dn" class="f-cot" role="tabpanel" aria-labelledby="tab-dn">
+            <label>${t('tk.email')}<input type="email" id="dn-email" autocomplete="email" required></label>
+            <label>${t('tk.mk')}<input type="password" id="dn-mk" autocomplete="current-password" required></label>
+            <button class="nut">${t('tk.vao-nut')}</button>
+            <button type="button" class="lien-nut" id="quen-mk">${t('tk.quen')}</button>
+          </form>
+          <form id="f-dk" class="f-cot" role="tabpanel" aria-labelledby="tab-dk" hidden>
+            <label>${t('cong.ten')}<input id="dk-ten" maxlength="30" autocomplete="nickname" required></label>
+            <fieldset class="chon-av"><legend>${t('cong.bieu-tuong')}</legend>
+              ${AVATARS.map((a, i) => `<label><input type="radio" name="av" value="${a}" ${i ? '' : 'checked'}><span>${a}</span></label>`).join('')}
+            </fieldset>
+            <label>${t('tk.email')}<input type="email" id="dk-email" autocomplete="email" required></label>
+            <label>${t('tk.mk')} <small>${t('tk.mk-min')}</small><input type="password" id="dk-mk" autocomplete="new-password" minlength="6" required></label>
+            <button class="nut">${t('tk.tao-nut')}</button>
+          </form>
+          <p class="bang-tin" id="cong-tin" role="status" hidden></p>
+          <p class="nhat nho">☁️ ${t('tk.dong-bo-giai-thich')}</p>
           <div class="cong-khach">
             <button class="nut nhe" id="vao-khach">🌟 ${t('cong.khach')}</button>
-            <p class="nhat nho">🔒 ${t('cong.rieng')}</p>
+            <p class="nhat nho">${t('tk.khach-ghi-chu')}</p>
+            ${cu.length ? `<details class="cu"><summary>${t('tk.cu')}</summary>
+              <p class="nhat nho">${t('tk.cu-giai-thich')}</p>
+              <div class="ds-ho-so" role="list">${cu.map((p) => `
+                <button type="button" class="ho-so kinh-nhe" role="listitem" data-id="${p.id}" aria-pressed="false">
+                  <span class="av" aria-hidden="true">${esc(p.avatar)}</span><span>${esc(p.ten)}</span></button>`).join('')}</div>
+              <form id="f-cu" class="f-cot" hidden>
+                <label>${t('cong.ma')}<input type="password" id="cu-ma" autocomplete="off" required></label>
+                <button class="nut nhe">${t('cong.vao')}</button>
+              </form></details>` : ''}
           </div>
         </section>
       </main>`;
     ganChung();
+    const tin = (s) => { const e = $('#cong-tin'); e.textContent = s; e.hidden = !s; };
+    const doiTab = (dk) => {
+      $('#f-dn').hidden = dk; $('#f-dk').hidden = !dk;
+      $('#tab-dn').setAttribute('aria-selected', String(!dk)); $('#tab-dk').setAttribute('aria-selected', String(dk));
+      $('#tab-dn').tabIndex = dk ? -1 : 0; $('#tab-dk').tabIndex = dk ? 0 : -1;
+      tin('');
+    };
+    $('#tab-dn').addEventListener('click', () => doiTab(false));
+    $('#tab-dk').addEventListener('click', () => doiTab(true));
+    $('.chon-che-do').addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const dk = $('#tab-dn').getAttribute('aria-selected') === 'true';
+      doiTab(dk); $(dk ? '#tab-dk' : '#tab-dn').focus();
+    });
+    const ban = (form, b) => $$('button, input', form).forEach((x) => { x.disabled = b; });
+    $('#f-dn').addEventListener('submit', async (e) => {
+      e.preventDefault(); ban(e.target, true); tin('');
+      try { await Cloud.dangNhap($('#dn-email').value.trim(), $('#dn-mk').value); ecrire('session', 'cloud'); await batDau(); }
+      catch (er) { ban(e.target, false); tin(dichLoi(er)); }
+    });
+    $('#quen-mk').addEventListener('click', async () => {
+      const email = $('#dn-email').value.trim();
+      if (!email || !$('#dn-email').checkValidity()) { tin(t('tk.quen-can-email')); $('#dn-email').focus(); return; }
+      try { await Cloud.quenMk(email); tin(t('tk.quen-gui', { email })); } catch (er) { tin(dichLoi(er)); }
+    });
+    $('#f-dk').addEventListener('submit', async (e) => {
+      e.preventDefault(); ban(e.target, true); tin('');
+      const email = $('#dk-email').value.trim(), ten = $('#dk-ten').value.trim().slice(0, 30), av = $('input[name=av]:checked').value;
+      try {
+        const vao = await Cloud.dangKy(email, $('#dk-mk').value, ten, av);
+        if (vao) { ecrire('session', 'cloud'); await batDau(); toast(t('cong.chao', { ten })); return; }
+        ban(e.target, false); doiTab(false); $('#dn-email').value = email; tin(t('tk.xac-nhan-thu', { email }));
+      } catch (er) { ban(e.target, false); tin(dichLoi(er)); }
+    });
+    $('#vao-khach').addEventListener('click', () => { ecrire('session', 'khach'); batDau(); });
     let chon = null;
     $$('.ho-so').forEach((b) => b.addEventListener('click', () => {
       chon = b.dataset.id;
       $$('.ho-so').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-      $('#f-dn').hidden = false; $('#dn-ma').value = ''; $('#dn-ma').focus();
+      $('#f-cu').hidden = false; $('#cu-ma').value = ''; $('#cu-ma').focus();
     }));
-    $('#f-dn')?.addEventListener('submit', async (e) => {
+    $('#f-cu')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const p = profils().find((x) => x.id === chon);
       if (!p) return;
-      if ((await hacher($('#dn-ma').value, p.sel)) !== p.hash) { toast(t('cong.sai-ma')); $('#dn-ma').select(); return; }
+      if ((await hacher($('#cu-ma').value, p.sel)) !== p.hash) { toast(t('cong.sai-ma')); $('#cu-ma').select(); return; }
       ecrire('session', p.id); batDau();
     });
-    $('#f-tao').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const ten = $('#tao-ten').value.trim().slice(0, 30), ma = $('#tao-ma').value;
-      if (!ten) return;
-      if (ma.length < 4) { toast(t('cong.ma-min')); return; }
-      if (profils().some((p) => p.ten.toLowerCase() === ten.toLowerCase())) { toast(t('cong.trung')); return; }
-      const sel = uid() + uid();
-      const p = { id: 'u' + uid(), ten, avatar: $('input[name=av]:checked').value, sel, hash: await hacher(ma, sel), tao: Date.now() };
-      ecrire('profils', profils().concat(p));
-      ecrire('session', p.id); batDau(); toast(t('cong.chao', { ten }));
-    });
-    $('#vao-khach').addEventListener('click', () => { ecrire('session', 'khach'); batDau(); });
   }
 
   async function batDau() {
-    xoaUrl(); taiDuLieu(); await demAnh();
+    xoaUrl(); taiDuLieu();
+    const p = actuel();
+    if (!p.cloud && !lire('d.' + p.id, {}).anh) { D = await duLieuCu(p.id); ecrire('d.' + p.id, D); demAnh(); }
     history.replaceState(null, '', '#/tong-quan');
     ve();
+    if (p.cloud) dongBo();
   }
-  function dangXuat() { effacer('session'); xoaUrl(); D = vide(); history.replaceState(null, '', location.pathname); ve(); }
+  async function dangXuat() {
+    const p = actuel();
+    if (p && p.cloud) {
+      if (henDay) await day();
+      try { await guiChoTai(); } catch (e) { /* gardé pour la prochaine connexion */ }
+      if (!lire('cho.' + p.id, []).length) await xoaBanSao(p.id);
+      await Cloud.dangXuat();
+    }
+    effacer('session'); xoaUrl(); D = vide(); trangThai = '';
+    history.replaceState(null, '', location.pathname); ve();
+  }
+  // Retour depuis un lien reçu par courriel (confirmation du compte, mot de passe oublié).
+  let datLaiMk = false;
+  async function xuLyLienThu() {
+    const h = location.hash;
+    if (/error_description=/.test(h)) {
+      const q = new URLSearchParams(h.slice(1));
+      history.replaceState(null, '', location.pathname);
+      setTimeout(() => toast(q.get('error_description')), 400);
+      return;
+    }
+    if (!/access_token=/.test(h)) return;
+    const q = new URLSearchParams(h.slice(1));
+    history.replaceState(null, '', location.pathname + '#/tong-quan');
+    ganPhien(hetHan({ access_token: q.get('access_token'), refresh_token: q.get('refresh_token'), expires_in: q.get('expires_in'), expires_at: q.get('expires_at') }));
+    try { const u = await api('/auth/v1/user'); ganPhien({ ...phien, user: u }); ecrire('session', 'cloud'); }
+    catch (e) { ganPhien(null); setTimeout(() => toast(dichLoi(e)), 400); return; }
+    if (q.get('type') === 'recovery') datLaiMk = true;
+  }
 
   // =====================================================================
   //  KHUNG ỨNG DỤNG
@@ -257,6 +469,7 @@
         <div class="cong-cu">
           ${htmlTheme('theme-dau')}
           ${htmlNgonNgu('nn-dau')}
+          ${p.cloud ? '<span id="trang-thai" class="trang-thai" role="status"></span>' : ''}
           <button class="chip-ho-so" id="nut-ho-so" aria-haspopup="dialog"><span aria-hidden="true">${esc(p.avatar)}</span><span class="ten-chip">${esc(p.ten)}</span></button>
         </div>
       </header>
@@ -268,6 +481,7 @@
       <main id="noi-dung" tabindex="-1"></main>`;
     ganChung();
     $('#nut-ho-so').addEventListener('click', hopHoSo);
+    if (p.cloud) datTrangThai(trangThai || 'xong', loiDongBo);
     $('#tab-them').addEventListener('click', () => hopMuc());
     const m = $('#noi-dung');
     ({ 'tong-quan': veTongQuan, web: veWeb, phim: vePhim, album: id ? veMotAlbum : veAlbum, 'du-lich': veDuLich, giai: veGiai, muc: veMuc, 'thanh-tich': veThanhTich })[tab](m, id);
@@ -400,39 +614,104 @@
   // ------------------------------------------------------------ hộp hồ sơ
   function hopHoSo() {
     const p = actuel();
+    const coCu = profils().length > 0 || Object.values(lire('d.khach', {})).some((v) => Array.isArray(v) && v.length);
     moHop(`<span aria-hidden="true">${esc(p.avatar)}</span> ${esc(p.ten)}`, `
-      ${p.khach ? `<p class="bang-tin">🌟 ${t('ho-so.khach')}</p>` : ''}
+      ${p.cloud ? `<p class="nhat nho">✉️ ${esc(p.email)}</p>
+        <p class="bang-tin hang-dong-bo"><span id="hs-tt">${t('tk.tt.' + (trangThai || 'xong'))}${loiDongBo ? ' — ' + esc(loiDongBo) : ''}</span>
+          <button type="button" class="nut nhe nut-nho" id="hs-dong-bo">🔄 ${t('tk.dong-bo-ngay')}</button></p>` : ''}
+      ${p.khach ? `<p class="bang-tin">🌟 ${t('tk.khach-tao')}</p>` : ''}
       <div class="nut-cot">
+        ${p.cloud ? `<button type="button" class="nut nhe" id="hs-sua">✎ ${t('tk.sua-ho-so')}</button>
+          <button type="button" class="nut nhe" id="hs-mk">🔑 ${t('tk.doi-mk')}</button>` : ''}
         <button type="button" class="nut nhe" id="hs-xuat">⭳ ${t('ho-so.xuat')}</button>
         <label class="nut nhe">⭱ ${t('ho-so.nhap')}<input type="file" id="hs-nhap" accept=".json,application/json" class="an-di"></label>
-        <button type="button" class="nut nhe" id="hs-doi">⇄ ${t('ho-so.doi')}</button>
-        <button type="button" class="nut nguy" id="hs-xoa">🗑 ${p.khach ? t('ho-so.xoa-khach') : t('ho-so.xoa')}</button>
+        ${p.cloud && coCu ? `<button type="button" class="nut nhe" id="hs-cu">⇩ ${t('tk.nhap-cu')}</button>` : ''}
+        <button type="button" class="nut nhe" id="hs-doi">⇥ ${p.cloud ? t('tk.dang-xuat') : t('ho-so.doi')}</button>
+        <button type="button" class="nut nguy" id="hs-xoa">🗑 ${p.cloud ? t('tk.xoa-cloud') : p.khach ? t('ho-so.xoa-khach') : t('ho-so.xoa')}</button>
       </div>
-      <p class="nhat nho">🔒 ${t('cong.rieng')}</p>`, null);
+      <p class="nhat nho">${p.cloud ? '☁️ ' + t('tk.dong-bo-giai-thich') : '🔒 ' + t('cong.rieng')}</p>`, null);
+    $('#hs-dong-bo')?.addEventListener('click', async () => { $('#hs-tt').textContent = t('tk.tt.dong-bo'); hop.close(); if (henDay) await day(); else await dongBo(); toast(t('tk.tt.' + trangThai) + (loiDongBo ? ' — ' + loiDongBo : '')); });
+    $('#hs-sua')?.addEventListener('click', hopSuaHoSo);
+    $('#hs-mk')?.addEventListener('click', () => hopDoiMk(false));
+    $('#hs-cu')?.addEventListener('click', hopNhapCu);
     $('#hs-xuat').addEventListener('click', xuat);
     $('#hs-nhap').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) nhap(f); });
     $('#hs-doi').addEventListener('click', () => { hop.close(); dangXuat(); });
-    $('#hs-xoa').addEventListener('click', () => xacNhan(t('ho-so.xoa-hoi'), async () => {
-      for (const a of await Anh.cuaChu(p.id)) await Anh.xoa(a.id);
-      for (const a of await Tep.cuaChu(p.id)) await Tep.xoa(a.id);
-      effacer('d.' + p.id);
+    $('#hs-xoa').addEventListener('click', () => xacNhan(p.cloud ? t('tk.xoa-cloud-hoi') : t('ho-so.xoa-hoi'), async () => {
+      if (p.cloud) {
+        try { clearTimeout(henDay); henDay = null; const ds = await Cloud.dsTep(); if (ds.length) await Cloud.xoaTep(ds); await Cloud.xoaJournal(); }
+        catch (e) { toast(dichLoi(e)); return false; }
+        await xoaBanSao(p.id); D = vide(); ecrire('d.' + p.id, D); ve(); toast(t('da-xoa')); return;
+      }
+      for (const id of idTep(D)) await Tep.xoa(id);
+      await xoaBanSao(p.id);
       if (!p.khach) ecrire('profils', profils().filter((x) => x.id !== p.id));
       dangXuat(); toast(t('da-xoa'));
     }));
   }
+  function hopSuaHoSo() {
+    const p = actuel();
+    moHop(t('tk.sua-ho-so'), `
+      <label>${t('cong.ten')}<input name="ten" maxlength="30" required value="${esc(p.ten)}"></label>
+      <fieldset class="chon-av"><legend>${t('cong.bieu-tuong')}</legend>
+        ${AVATARS.map((a) => `<label><input type="radio" name="av" value="${a}" ${a === p.avatar ? 'checked' : ''}><span>${a}</span></label>`).join('')}
+      </fieldset>`, (f) => {
+      ecrire('hs.' + p.id, { ten: f.ten.trim().slice(0, 30) || p.ten, avatar: f.av || p.avatar });
+      luu(); ve(); toast(t('da-luu'));
+    });
+  }
+  function hopDoiMk(datLai) {
+    moHop(datLai ? t('tk.mk-dat-lai') : t('tk.doi-mk'), `
+      <label>${t('tk.mk-moi')} <small>${t('tk.mk-min')}</small><input type="password" name="mk" autocomplete="new-password" minlength="6" required></label>
+      <label>${t('tk.mk-lai')}<input type="password" name="mk2" autocomplete="new-password" minlength="6" required></label>`, async (f) => {
+      if (f.mk !== f.mk2) { toast(t('tk.mk-khac')); return false; }
+      try { await Cloud.doiMk(f.mk); toast(t('tk.mk-da-doi')); } catch (e) { toast(dichLoi(e)); return false; }
+    });
+  }
+  // Ajoute au compte en ligne un ancien profil local ou le contenu invité de cet appareil.
+  function hopNhapCu() {
+    const ds = profils();
+    const khach = lire('d.khach', null);
+    moHop(t('tk.nhap-cu'), `
+      <p class="nhat nho">${t('tk.nhap-cu-giai-thich')}</p>
+      <label>${t('tk.chon-ho-so')}<select name="id" required>
+        ${ds.map((p) => `<option value="${p.id}">${esc(p.avatar)} ${esc(p.ten)}</option>`).join('')}
+        ${khach ? `<option value="khach">🌟 ${t('khach')}</option>` : ''}
+      </select></label>
+      <label id="nc-ma-nhan">${t('cong.ma')}<input type="password" name="ma" autocomplete="off"></label>`, async (f) => {
+      const cu = ds.find((p) => p.id === f.id);
+      if (cu && (await hacher(f.ma || '', cu.sel)) !== cu.hash) { toast(t('cong.sai-ma')); return false; }
+      const nguon = await duLieuCu(f.id);
+      const truoc = Object.keys(vide()).reduce((n, k) => n + D[k].length, 0);
+      for (const k of Object.keys(vide())) {
+        const khoa = k === 'quocGia' ? 'ma' : 'id';
+        const co = new Set(D[k].map((x) => x[khoa]));
+        nguon[k].forEach((x) => { if (!co.has(x[khoa])) D[k].push(x); });
+      }
+      const ids = idTep(nguon);
+      let i = 0;
+      for (const id of ids) {
+        toast(t('tk.dang-gui', { i: ++i, n: ids.length }));
+        const rec = await idb.lay(id).catch(() => null);
+        if (rec) await Tep.luu({ id, blob: rec.blob });
+      }
+      luu(); await day(); ve();
+      toast(t('tk.da-nhap-cu', { n: Object.keys(vide()).reduce((n, k) => n + D[k].length, 0) - truoc }));
+    }, t('tk.nhap-cu-nut'));
+    const sel = $('select[name=id]', bm), nhan = $('#nc-ma-nhan', bm);
+    const f = () => { nhan.hidden = sel.value === 'khach'; };
+    sel.addEventListener('change', f); f();
+  }
 
+  async function docTep(id) {
+    const rec = await Tep.lay(id);
+    return rec ? new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(rec.blob); }) : null;
+  }
   async function xuat() {
     const p = actuel();
-    const anh = [];
-    for (const a of await Anh.cuaChu(p.id)) {
-      const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(a.blob); });
-      anh.push({ id: a.id, albumId: a.albumId, chuThich: a.chuThich, ngay: a.ngay, thuTu: a.thuTu, data });
-    }
     const tep = [];
-    for (const a of await Tep.cuaChu(p.id)) {
-      tep.push({ id: a.id, data: await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(a.blob); }) });
-    }
-    const blob = new Blob([JSON.stringify({ app: 'preciosa', version: 1, ten: p.ten, avatar: p.avatar, ngay: new Date().toISOString(), duLieu: D, anh, tep })], { type: 'application/json' });
+    for (const id of idTep(D)) { const data = await docTep(id); if (data) tep.push({ id, data }); }
+    const blob = new Blob([JSON.stringify({ app: 'preciosa', version: 2, ten: p.ten, avatar: p.avatar, ngay: new Date().toISOString(), duLieu: D, tep })], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `preciosa-${p.ten.replace(/[^\p{L}\p{N}]+/gu, '-')}-${homNay()}.json`;
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -443,15 +722,14 @@
     try { o = JSON.parse(await file.text()); } catch (e) { o = null; }
     if (!o || o.app !== 'preciosa' || !o.duLieu) { toast(t('ho-so.tep-sai')); return; }
     xacNhan(t('ho-so.nhap-hoi'), async () => {
-      const p = actuel();
-      for (const a of await Anh.cuaChu(p.id)) await Anh.xoa(a.id);
-      for (const a of o.anh || []) {
-        const blob = await (await fetch(a.data)).blob();
-        await Anh.luu({ id: a.id, chu: p.id, albumId: a.albumId, chuThich: a.chuThich || '', ngay: a.ngay, thuTu: a.thuTu || 0, blob });
-      }
-      for (const a of await Tep.cuaChu(p.id)) await Tep.xoa(a.id);
-      for (const a of o.tep || []) await Tep.luu({ id: a.id, chu: p.id, blob: await (await fetch(a.data)).blob() });
-      D = Object.assign(vide(), o.duLieu); luu(); xoaUrl(); await demAnh();
+      for (const id of idTep(D)) await Tep.xoa(id);
+      const moi = Object.assign(vide(), o.duLieu);
+      // Sauvegardes de la version 1 : les légendes des photos étaient à côté du journal.
+      if (!o.duLieu.anh && o.anh) moi.anh = o.anh.map(({ id, albumId, chuThich, ngay, thuTu }) => ({ id, albumId, chuThich: chuThich || '', ngay, thuTu: thuTu || 0 }));
+      const ds = [...(o.anh || []), ...(o.tep || [])];
+      let i = 0;
+      for (const a of ds) { if (actuel().cloud) toast(t('tk.dang-gui', { i: ++i, n: ds.length })); await Tep.luu({ id: a.id, blob: await (await fetch(a.data)).blob() }); }
+      D = moi; luu(); xoaUrl();
       toast(t('ho-so.da-nhap')); ve();
     });
     $('.chan-hop .nut:last-child', bm).textContent = t('ho-so.nhap');
@@ -676,12 +954,12 @@
     if (!D.album.length) { luoi.outerHTML = trong('📷', t('album.trong')); return; }
     const ds = [...D.album].sort((a, b) => (b.ngay || '').localeCompare(a.ngay || ''));
     const anhTheo = {};
-    for (const a of ds) { try { anhTheo[a.id] = await Anh.theoAlbum(a.id); } catch (e) { anhTheo[a.id] = []; } }
+    for (const a of ds) anhTheo[a.id] = Anh.theoAlbum(a.id);
     if (!luoi.isConnected) return;
     luoi.innerHTML = ds.map((a) => {
       const ls = anhTheo[a.id], bia = ls.find((x) => x.id === a.bia) || ls[0];
       return `<a class="the-album kinh" href="#/album/${a.id}">
-        <div class="bia" ${bia ? `style="background-image:url(${url(bia)})"` : ''} aria-hidden="true">${bia ? '' : '📷'}</div>
+        <div class="bia" aria-hidden="true">${bia ? `<img data-tep-id="${bia.id}" alt="">` : '📷'}</div>
         <div class="chu"><h2>${esc(a.ten)}</h2><p class="nhat nho">${fmtNgay(a.ngay)} · ${t('album.so-anh', { n: ls.length })}</p></div></a>`;
     }).join('');
   }
@@ -711,10 +989,10 @@
       <div class="luoi-anh" id="luoi-anh"></div>`;
     $('#al-sua').addEventListener('click', () => hopAlbum(al));
     $('#al-xoa').addEventListener('click', () => xacNhan(t('album.xoa-hoi'), async () => {
-      for (const a of await Anh.theoAlbum(id)) await Anh.xoa(a.id);
+      for (const a of Anh.theoAlbum(id)) await Anh.xoa(a.id);
       D.album = D.album.filter((a) => a.id !== id);
       D.quocGia.forEach((q) => { if (q.albumId === id) q.albumId = ''; });
-      luu(); await demAnh(); location.hash = '#/album';
+      luu(); location.hash = '#/album';
     }));
     const vt = $('#vung-tha');
     const themTep = async (files) => {
@@ -724,22 +1002,22 @@
       toast(t('album.dang-them', { n: ls.length }));
       let thuTu = Date.now();
       for (const f of ls) {
-        try { await Anh.luu({ id: uid(), chu: actuel().id, albumId: id, chuThich: f.name.replace(/\.[^.]+$/, ''), ngay: homNay(), thuTu: thuTu++, blob: await nenAnh(f) }); }
+        try { await Anh.them({ id: uid(), albumId: id, chuThich: f.name.replace(/\.[^.]+$/, ''), ngay: homNay(), thuTu: thuTu++ }, await nenAnh(f)); }
         catch (e) { toast(t('album.loi')); }
       }
-      await demAnh(); veLuoi(); baoThanhTich(truoc);
+      luu(); veLuoi(); baoThanhTich(truoc);
     };
     $('#tep-anh').addEventListener('change', (e) => themTep(e.target.files));
     ['dragenter', 'dragover'].forEach((ev) => vt.addEventListener(ev, (e) => { e.preventDefault(); vt.classList.add('dang-keo'); }));
     ['dragleave', 'drop'].forEach((ev) => vt.addEventListener(ev, () => vt.classList.remove('dang-keo')));
     vt.addEventListener('drop', (e) => { e.preventDefault(); themTep(e.dataTransfer.files); });
     async function veLuoi() {
-      const ls = await Anh.theoAlbum(id);
+      const ls = Anh.theoAlbum(id);
       dsXem = ls;
       const g = $('#luoi-anh');
       if (!g) return;
       g.innerHTML = ls.length ? ls.map((a, i) => `<figure class="o-anh">
-          <button class="mo-anh" data-i="${i}" aria-label="${t('album.xem')} : ${esc(a.chuThich || i + 1)}"><img src="${url(a)}" alt="${esc(a.chuThich)}" loading="lazy"></button>
+          <button class="mo-anh" data-i="${i}" aria-label="${t('album.xem')} : ${esc(a.chuThich || i + 1)}"><img data-tep-id="${a.id}" alt="${esc(a.chuThich)}"></button>
           <div class="nut-anh">
             <button data-bia="${a.id}" aria-label="${t('album.lam-bia')}" title="${t('album.lam-bia')}" ${al.bia === a.id ? 'aria-pressed="true"' : ''}>★</button>
             <button data-chu="${a.id}" aria-label="${t('album.chu-thich')}" title="${t('album.chu-thich')}">✎</button>
@@ -749,10 +1027,10 @@
       $$('[data-bia]', g).forEach((b) => b.addEventListener('click', () => { al.bia = b.dataset.bia; luu(); veLuoi(); toast(t('da-luu')); }));
       $$('[data-chu]', g).forEach((b) => b.addEventListener('click', () => {
         const a = ls.find((x) => x.id === b.dataset.chu);
-        moHop(t('album.chu-thich'), `<label>${t('album.chu-thich')}<input name="c" value="${esc(a.chuThich)}"></label>`, async (f) => { a.chuThich = f.c.trim(); await Anh.luu(a); veLuoi(); });
+        moHop(t('album.chu-thich'), `<label>${t('album.chu-thich')}<input name="c" value="${esc(a.chuThich)}"></label>`, async (f) => { a.chuThich = f.c.trim(); luu(); veLuoi(); });
       }));
       $$('[data-xoa-anh]', g).forEach((b) => b.addEventListener('click', () => xacNhan(t('album.xoa-anh'), async () => {
-        await Anh.xoa(b.dataset.xoaAnh); await demAnh(); veLuoi();
+        await Anh.xoa(b.dataset.xoaAnh); luu(); veLuoi();
       })));
     }
     veLuoi();
@@ -761,7 +1039,8 @@
   function moXem(i, nut) { nutTruoc = nut; viTri = i; xem.hidden = false; capNhatXem(); $('.dong', xem).focus(); document.body.style.overflow = 'hidden'; }
   function capNhatXem() {
     const a = dsXem[viTri]; if (!a) return;
-    $('#anh-lon').src = url(a); $('#anh-lon').alt = a.chuThich || '';
+    $('#anh-lon').removeAttribute('src'); $('#anh-lon').alt = a.chuThich || '';
+    Tep.lay(a.id).then((rec) => { if (rec && dsXem[viTri] === a) $('#anh-lon').src = url(rec); });
     $('#chu-anh').textContent = `${a.chuThich || ''} — ${viTri + 1}/${dsXem.length}`;
     xem.setAttribute('aria-label', a.chuThich || t('album.xem'));
     $('.dong', xem).setAttribute('aria-label', t('dong')); $('.lui', xem).setAttribute('aria-label', t('album.truoc')); $('.toi', xem).setAttribute('aria-label', t('album.sau'));
@@ -1048,5 +1327,12 @@
 
   // ------------------------------------------------------------ démarrage
   window.addEventListener('hashchange', () => { ve(); const m = $('#noi-dung'); if (m && actuel()) { m.focus({ preventScroll: true }); window.scrollTo(0, 0); } });
-  (async () => { if (actuel()) { taiDuLieu(); await demAnh(); } ve(); })();
+  (async () => {
+    await xuLyLienThu();
+    const p = actuel();
+    if (p) { taiDuLieu(); if (!p.cloud && !lire('d.' + p.id, {}).anh) { D = await duLieuCu(p.id); ecrire('d.' + p.id, D); demAnh(); } }
+    ve();
+    if (p && p.cloud) dongBo({ imLang: true });
+    if (datLaiMk) hopDoiMk(true);
+  })();
 })();
