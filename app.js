@@ -484,7 +484,7 @@
     if (p.cloud) datTrangThai(trangThai || 'xong', loiDongBo);
     $('#tab-them').addEventListener('click', () => hopMuc());
     const m = $('#noi-dung');
-    ({ 'tong-quan': veTongQuan, web: veWeb, phim: vePhim, album: id ? veMotAlbum : veAlbum, 'du-lich': veDuLich, giai: veGiai, muc: veMuc, 'thanh-tich': veThanhTich })[tab](m, id);
+    ({ 'tong-quan': veTongQuan, web: veWeb, phim: vePhim, album: id ? veMotAlbum : veAlbum, 'du-lich': id ? veMotQuocGia : veDuLich, giai: veGiai, muc: veMuc, 'thanh-tich': veThanhTich })[tab](m, id);
   }
 
   // ------------------------------------------------------------ hộp thoại chung
@@ -1087,17 +1087,226 @@
       const al = D.album.find((a) => a.id === x.albumId);
       return `<article class="muc-quoc-gia kinh">
         <span class="co-lon" aria-hidden="true">${htmlCo(x.ma)}</span>
-        <div class="than"><h2>${esc(q.ten)}</h2>
+        <div class="than"><h2><a class="tieu-de" href="#/du-lich/${x.ma}">${esc(q.ten)}</a></h2>
           <div class="chu-nho">${t('chau.' + q.chau)} · ${fmtNgay(x.ngay)} ${htmlSao(x.sao)}</div>
           ${x.thanhPho ? `<p class="chu-nho">📍 ${esc(x.thanhPho)}</p>` : ''}
           ${x.ghiChu ? `<p class="ghi-chu">${esc(x.ghiChu)}</p>` : ''}
-          ${al ? `<a class="nhan-the" href="#/album/${al.id}">📷 ${esc(al.ten)}</a>` : ''}${htmlTepHien(x)}
+          <a class="nhan-the" href="#/du-lich/${x.ma}">🗺️ ${t('qg.xem-ban-do')}</a>${al ? `<a class="nhan-the" href="#/album/${al.id}">📷 ${esc(al.ten)}</a>` : ''}${htmlTepHien(x)}
         </div>
         <div class="hanh-dong"><button class="nut-icon" data-sua="${x.ma}" aria-label="${t('sua')} : ${esc(q.ten)}">✎</button><button class="nut-icon" data-xoa="${x.ma}" aria-label="${t('xoa')} : ${esc(q.ten)}">🗑</button></div>
       </article>`; }).join('')}</div>` : trong('🌏', t('qg.trong'));
     $$('[data-sua]', m).forEach((n) => n.addEventListener('click', () => hopQG(da.get(n.dataset.sua))));
     $$('[data-xoa]', m).forEach((n) => n.addEventListener('click', () => xacNhan(t('xoa-hoi'), () => { D.quocGia = boTep(D.quocGia, (x) => x.ma === n.dataset.xoa); luu(); ve(); })));
   }
+  // ---------------------------------------------------------------------
+  //  Bản đồ từng nước : các vùng được tô màu theo số thành phố đã đến
+  // ---------------------------------------------------------------------
+  const tachTP = (s) => [...new Set((s || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean))];
+  const BanDo = (() => {
+    const nho = new Map();
+    async function layJson(url) {
+      let c = null;
+      try { c = await caches.open('preciosa-ban-do'); const r = await c.match(url); if (r) return await r.json(); } catch { /* pas de cache */ }
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('http ' + r.status);
+      if (c) { try { await c.put(url, r.clone()); } catch { /* quota */ } }
+      return r.json();
+    }
+    function vung(ma) {
+      if (nho.has(ma)) return nho.get(ma);
+      const p = (async () => {
+        const i3 = QuocGia.iso3(ma);
+        if (!i3) throw new Error('iso3');
+        for (const cap of ['ADM1', 'ADM0']) {
+          try {
+            const meta = await layJson(`https://www.geoboundaries.org/api/current/gbOpen/${i3}/${cap}/`);
+            const gj = await layJson(meta.simplifiedGeometryGeoJSON);
+            if (gj?.features?.length) return { cap, features: gj.features };
+          } catch { /* niveau suivant */ }
+        }
+        throw new Error('ban-do');
+      })();
+      nho.set(ma, p);
+      p.catch(() => nho.delete(ma));
+      return p;
+    }
+    // Ưu tiên thủ đô, tỉnh lỵ rồi thành phố đông dân (tránh nhầm với một làng cùng tên).
+    const HANG_DIA_DANH = { PPLC: 6, PPLA: 5, PPLG: 4, PPLA2: 4, PPLA3: 3, PPLA4: 2, PPL: 1 };
+    async function dinhVi(ten, ma) {
+      const goc = ten.trim();
+      const bo = goc.replace(/^(thành phố|thanh pho|tp\.?|tỉnh|city of|ville de|cité de|ciudad de|cidade de|città di|stadt)\s+/i, '');
+      const khongDau = bo.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
+      const diem = (k) => (HANG_DIA_DANH[k.feature_code] || 0) * 1e9 + (k.population || 0);
+      let tot = null;
+      for (const q of [...new Set([goc, bo, khongDau, khongDau.replace(/\s+/g, '')])]) {
+        const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=10&countryCode=${ma}&language=${langue}&format=json`);
+        if (!r.ok) throw new Error('http ' + r.status);
+        for (const k of (await r.json()).results || []) if (HANG_DIA_DANH[k.feature_code] && (!tot || diem(k) > diem(tot))) tot = k;
+        if (tot && HANG_DIA_DANH[tot.feature_code] >= 5) break;
+      }
+      if (tot) return [Math.round(tot.latitude * 1e4) / 1e4, Math.round(tot.longitude * 1e4) / 1e4];
+      return 0;
+    }
+    return { vung, dinhVi };
+  })();
+
+  const daGiacCua = (f) => { const g = f.geometry; return !g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []; };
+  function trongVong(x, y, v) {
+    let c = false;
+    for (let i = 0, j = v.length - 1; i < v.length; j = i++) {
+      const [xi, yi] = v[i], [xj, yj] = v[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  }
+  const trongDaGiac = (lon, lat, p) => trongVong(lon, lat, p[0]) && !p.slice(1).some((h) => trongVong(lon, lat, h));
+
+  // Đặt tên thành phố cạnh chấm, tránh chồng lên nhau : thử phải, trái, trên, dưới ; nếu không còn chỗ thì chỉ để chấm.
+  function nhanTP(diem, P, co, W, H) {
+    const hop = [], r = co * 0.32;
+    const cham = diem.map((d) => { const [x, y] = P(d.lon, d.lat); return { d, x, y }; });
+    cham.forEach(({ x, y }) => hop.push([x - r, y - r, x + r, y + r]));
+    const de = (p, q) => p[0] < q[2] && p[2] > q[0] && p[1] < q[3] && p[3] > q[1];
+    return cham.map(({ d, x, y }) => {
+      const rong = [...d.ten].length * co * 0.58, cao = co;
+      const thu = [[x + r * 1.6, y + cao * 0.35, 'start'], [x - r * 1.6, y + cao * 0.35, 'end'], [x, y - r * 1.8, 'middle'], [x, y + r * 1.8 + cao * 0.75, 'middle']];
+      let nhan = '';
+      for (const [tx, ty, neo] of thu) {
+        const x1 = neo === 'start' ? tx : neo === 'end' ? tx - rong : tx - rong / 2;
+        const o = [x1, ty - cao * 0.8, x1 + rong, ty + cao * 0.2];
+        if (o[0] < 0 || o[2] > W || o[1] < 0 || o[3] > H || hop.some((q) => de(o, q))) continue;
+        hop.push(o);
+        nhan = `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${neo}" stroke-width="${(co * 0.22).toFixed(1)}">${esc(d.ten)}</text>`;
+        break;
+      }
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}"><title>${esc(d.ten)}</title></circle>${nhan}`;
+    }).join('');
+  }
+
+  function veSvgNuoc(data, diem) {
+    const polys = data.features.flatMap((f, fi) => daGiacCua(f).map((p) => ({ fi, p })));
+    // Vượt kinh tuyến 180 (Nga, Fiji, Mỹ…) : dời kinh độ âm sang +360 nếu bản đồ gọn hơn.
+    let a = Infinity, b = -Infinity, a2 = Infinity, b2 = -Infinity;
+    polys.forEach(({ p }) => p[0].forEach(([lon]) => { a = Math.min(a, lon); b = Math.max(b, lon); const l2 = lon < 0 ? lon + 360 : lon; a2 = Math.min(a2, l2); b2 = Math.max(b2, l2); }));
+    const doi = b2 - a2 < b - a - 1;
+    const L = (lon) => (doi && lon < 0 ? lon + 360 : lon);
+    polys.forEach((o) => {
+      let x1 = Infinity, x2 = -Infinity, y1 = Infinity, y2 = -Infinity;
+      o.p[0].forEach(([lon, lat]) => { const l = L(lon); x1 = Math.min(x1, l); x2 = Math.max(x2, l); y1 = Math.min(y1, lat); y2 = Math.max(y2, lat); });
+      Object.assign(o, { x1, x2, y1, y2, dt: (x2 - x1) * (y2 - y1) });
+    });
+    // Thành phố → vùng chứa nó
+    const dem = data.features.map(() => []);
+    diem.forEach((d) => { const o = polys.find((o) => trongDaGiac(d.lon, d.lat, o.p)); d.fi = o ? o.fi : -1; d.o = o; if (o) dem[o.fi].push(d.ten); });
+    // Khung nhìn : phần đất chính, mở rộng dần tới các phần gần nó, rồi tới mọi thành phố đã đến
+    const B = { ...polys.reduce((m, o) => (o.dt > m.dt ? o : m), polys[0]) };
+    const chua = new Set();
+    const nap = (o) => { B.x1 = Math.min(B.x1, o.x1); B.x2 = Math.max(B.x2, o.x2); B.y1 = Math.min(B.y1, o.y1); B.y2 = Math.max(B.y2, o.y2); chua.add(o); };
+    for (let doiKhung = true; doiKhung;) {
+      doiKhung = false;
+      const m = Math.max(2, 0.25 * Math.max(B.x2 - B.x1, B.y2 - B.y1));
+      polys.forEach((o) => { if (!chua.has(o) && o.x1 < B.x2 + m && o.x2 > B.x1 - m && o.y1 < B.y2 + m && o.y2 > B.y1 - m) { nap(o); doiKhung = true; } });
+    }
+    diem.forEach((d) => { if (d.o) nap(d.o); B.x1 = Math.min(B.x1, L(d.lon)); B.x2 = Math.max(B.x2, L(d.lon)); B.y1 = Math.min(B.y1, d.lat); B.y2 = Math.max(B.y2, d.lat); });
+    const k = Math.max(0.2, Math.cos(((B.y1 + B.y2) / 2) * Math.PI / 180));
+    const w = Math.max(0.01, (B.x2 - B.x1) * k), h = Math.max(0.01, B.y2 - B.y1);
+    const s = Math.min(1000 / w, 1100 / h), pad = 24;
+    const W = w * s + 2 * pad, H = h * s + 2 * pad;
+    const P = (lon, lat) => [(L(lon) - B.x1) * k * s + pad, (B.y2 - lat) * s + pad];
+    const vungTrong = (o) => o.x2 >= B.x1 - 1 && o.x1 <= B.x2 + 1 && o.y2 >= B.y1 - 1 && o.y1 <= B.y2 + 1;
+    const duong = data.features.map(() => '');
+    polys.filter(vungTrong).forEach(({ fi, p }) => p.forEach((v) => {
+      const pts = []; let tr = null;
+      v.forEach(([lon, lat]) => { const q = P(lon, lat); if (!tr || Math.abs(q[0] - tr[0]) + Math.abs(q[1] - tr[1]) > 0.9) { pts.push(q[0].toFixed(1) + ' ' + q[1].toFixed(1)); tr = q; } });
+      if (pts.length > 2) duong[fi] += 'M' + pts.join('L') + 'Z';
+    }));
+    const co = Math.round(Math.max(W, H) / 30);
+    const ten = (fi) => (data.features[fi].properties?.shapeName || '').trim();
+    const svg = `<svg viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+      ${duong.map((d, fi) => d && `<path class="v lv${Math.min(3, dem[fi].length)}" fill-rule="evenodd" d="${d}"><title>${esc(ten(fi))}${dem[fi].length ? ' — ' + esc(dem[fi].join(', ')) : ''}</title></path>`).join('')}
+      <g class="tp" font-size="${co}">${nhanTP(diem, P, co, W, H)}</g>
+    </svg>`;
+    const vung = data.cap === 'ADM1' ? dem.map((ds, fi) => ({ ten: ten(fi), ds })).filter((x) => x.ds.length).sort((p, q) => q.ds.length - p.ds.length || p.ten.localeCompare(q.ten, langue)) : [];
+    return { svg, vung, tong: data.features.length };
+  }
+
+  function veMotQuocGia(m, ma) {
+    const x = D.quocGia.find((q) => q.ma === ma);
+    if (!x) { location.hash = '#/du-lich'; return; }
+    const q = QuocGia.tim(ma, langue) || { ten: ma, chau: '' };
+    document.title = `${q.ten} · Preciosa`;
+    const tps = tachTP(x.thanhPho);
+    m.innerHTML = `
+      <a class="quay-lai" href="#/du-lich">← ${t('qg.tat-ca')}</a>
+      <div class="thanh-cong-cu"><h1><span class="co-lon" aria-hidden="true">${htmlCo(ma)}</span> ${esc(q.ten)}</h1>
+        <button class="nut nhe" id="q-sua">✎ ${t('sua')}</button></div>
+      <p class="chu-nho tt-nuoc">${q.chau ? t('chau.' + q.chau) + ' · ' : ''}${fmtNgay(x.ngay)} ${htmlSao(x.sao)} · ${t('qg.so-tp', { n: tps.length })}<span id="q-tk"></span></p>
+      <section class="kinh khoi khung-ban-do">
+        <div id="q-bd" class="ban-do-nuoc" role="img" aria-label="${esc(t('qg.bd-nhan', { ten: q.ten }))}"><p class="nhat">${t('qg.bd-tai')}</p></div>
+        <ul class="chu-giai" aria-hidden="true">${[0, 1, 2, 3].map((i) => `<li><i class="lv${i}"></i>${t('qg.cg-' + i)}</li>`).join('')}</ul>
+        <form class="them-tp" id="q-them-tp"><label class="an-di" for="q-tp">${t('qg.them-tp')}</label>
+          <input id="q-tp" class="tim" placeholder="📍 ${t('qg.them-tp')}" maxlength="60" autocomplete="off"><button class="nut">${t('qg.them-tp-nut')}</button></form>
+        <ul class="ds-tp" id="q-ds-tp"></ul>
+        <div id="q-vung"></div>
+        <p class="nguon nhat">${t('qg.nguon')}</p>
+      </section>`;
+    $('#q-sua').addEventListener('click', () => hopQG(x));
+    $('#q-them-tp').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = $('#q-tp').value.trim();
+      if (!v) return;
+      const ds = tachTP(x.thanhPho);
+      if (!ds.some((c) => c.toLowerCase() === v.toLowerCase())) { ds.push(v); x.thanhPho = ds.join(', '); luu(); }
+      ve();
+      setTimeout(() => $('#q-tp')?.focus(), 0);
+    });
+    capNhatBanDo(x, ma);
+  }
+
+  async function capNhatBanDo(x, ma) {
+    const hop = $('#q-bd');
+    if (!hop) return;
+    const tps = tachTP(x.thanhPho);
+    x.toaDo = x.toaDo || {};
+    let doi = false;
+    Object.keys(x.toaDo).forEach((c) => { if (!tps.includes(c)) { delete x.toaDo[c]; doi = true; } });
+    const veDsTp = () => {
+      const ul = $('#q-ds-tp');
+      if (!ul) return;
+      ul.innerHTML = tps.map((c) => `<li class="${x.toaDo[c] === 0 ? 'khong-thay' : ''}"><span>📍 ${esc(c)}${x.toaDo[c] === 0 ? ` <small>· ${t('qg.khong-tim')}</small>` : ''}</span><button type="button" class="nut-icon" data-bo-tp="${esc(c)}" aria-label="${esc(t('qg.xoa-tp', { ten: c }))}">✕</button></li>`).join('');
+      $$('[data-bo-tp]', ul).forEach((n) => n.addEventListener('click', () => {
+        x.thanhPho = tachTP(x.thanhPho).filter((c) => c !== n.dataset.boTp).join(', ');
+        delete x.toaDo[n.dataset.boTp];
+        luu(); ve();
+      }));
+    };
+    veDsTp();
+    if (!tps.length) $('#q-vung').innerHTML = `<p class="nhat">${t('qg.chua-tp')}</p>`;
+    const thieu = tps.filter((c) => !(c in x.toaDo));
+    if (thieu.length) $('#q-tk').textContent = ' · ' + t('qg.dang-tim');
+    let data;
+    try {
+      [data] = await Promise.all([BanDo.vung(ma), (async () => {
+        for (const c of thieu) { try { x.toaDo[c] = await BanDo.dinhVi(c, ma); doi = true; } catch { /* hors ligne : on réessaiera */ } }
+      })()]);
+    } catch {
+      if (doi) luu();
+      if ($('#q-bd') !== hop) return;
+      $('#q-tk').textContent = '';
+      hop.innerHTML = `<div class="loi-ban-do"><p class="nhat">${t('qg.bd-loi')}</p><button type="button" class="nut nhe nut-nho" id="q-thu-lai">${t('qg.bd-thu-lai')}</button></div>`;
+      $('#q-thu-lai').addEventListener('click', () => { hop.innerHTML = `<p class="nhat">${t('qg.bd-tai')}</p>`; capNhatBanDo(x, ma); });
+      return;
+    }
+    if (doi) luu();
+    if ($('#q-bd') !== hop) return;
+    veDsTp();
+    const diem = tps.filter((c) => Array.isArray(x.toaDo[c])).map((c) => ({ ten: c, lat: x.toaDo[c][0], lon: x.toaDo[c][1] }));
+    const kq = veSvgNuoc(data, diem);
+    hop.innerHTML = kq.svg;
+    $('#q-tk').textContent = data.cap === 'ADM1' ? ' · ' + t('qg.vung-da-den', { n: kq.vung.length, tong: kq.tong }) : '';
+    if (kq.vung.length) $('#q-vung').innerHTML = `<h2 class="nho-h">${t('qg.ds-vung')}</h2><ul class="ds-vung">${kq.vung.map((v) => `<li><i class="lv${Math.min(3, v.ds.length)}" aria-hidden="true"></i><b>${esc(v.ten)}</b> <span class="nhat">${esc(v.ds.join(', '))}</span></li>`).join('')}</ul>`;
+  }
+
   function hopQG(x, maMacDinh) {
     const ds = QuocGia.danhSach(langue);
     const da = new Set(D.quocGia.map((q) => q.ma));
@@ -1189,7 +1398,7 @@
   // =====================================================================
   const KIEU = ['chu', 'van-ban', 'so', 'ngay', 'sao', 'lien-ket', 'chon', 'co-khong'];
   const BIEU_MUC = ['📌', '📚', '🎵', '🎮', '🍜', '🏃', '🌱', '🎨', '✍️', '🎤', '🧁', '💡', '🎁', '🐾', '🏅', '🗒️'];
-  const tieuDeMuc = (m, x) => { const tr = m.truong.find((y) => y.kieu === 'chu') || m.truong[0]; return (tr && x.gt[tr.id]) || fmtNgay(x.ngay); };
+  const tieuDeMuc = (m, x) => { const tr = m.truong.find((y) => y.kieu === 'chu') || m.truong[0]; return (tr && x.gt?.[tr.id]) || fmtNgay(x.ngay); };
   const bo2 = {};
 
   function hopMuc(m) {

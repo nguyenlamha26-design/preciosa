@@ -8,8 +8,10 @@ En ligne : https://nguyenlamha26-design.github.io/preciosa/
 - **Pièces jointes** : chaque élément de chaque rubrique peut recevoir des PDF, des images (miniatures, visionneuse) et des liens. Fichiers dans IndexedDB (magasin `tep`), 25 Mo maximum chacun, inclus dans la sauvegarde.
 - **Langues** : vietnamien, français, anglais (`i18n.js`).
 - **Thèmes** : Crépuscule, Océan, Forêt, Lavande, Ambre, Nuit (`styles.css`, attribut `data-theme`).
-- **Profils** : portail de connexion ; chaque profil a un nom, un avatar et un code secret gardé haché (SHA-256 salé). Accès invité possible.
-- **Données** : tout reste dans le navigateur (textes dans `localStorage`, photos réduites à 1600 px dans IndexedDB). Sauvegarde et restauration par fichier JSON depuis le menu du profil.
+- **Comptes en ligne** : courriel et mot de passe (Supabase Auth, même projet que l'Univers créatif et Cap Études), confirmation par courriel, « mot de passe oublié ». Le journal se synchronise entre appareils (table `preciosa_journaux`, protégée par RLS) ; photos et pièces jointes vont dans un stockage privé par compte (bucket `preciosa`). Installation : `supabase.sql`. Mode invité (tout reste sur l'appareil) et import des anciens profils locaux depuis le menu du profil.
+- **Données** : copie locale dans le navigateur (`localStorage` et IndexedDB) pour travailler hors ligne, envoyée en ligne dès que la connexion revient. Sauvegarde et restauration par fichier JSON depuis le menu du profil.
+- **Carte de chaque pays** : page `#/du-lich/<code>` ; les régions (geoBoundaries, ADM1) sont coloriées selon le nombre de villes visitées, les villes sont localisées avec Open-Meteo (GeoNames) et leurs coordonnées gardées dans le journal.
+- **Téléphones** : onglets sur plusieurs lignes, classement des films en cartes, champs en 16 px (pas de zoom automatique sur iPhone), marges des encoches respectées.
 - **Accessibilité** : lien d'évitement, navigation au clavier, libellés pour les lecteurs d'écran, respect de « réduire les animations » et « réduire la transparence ».
 
 | Fichier | Rôle |
