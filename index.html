@@ -7,6 +7,7 @@
 <meta name="description" content="Preciosa, un journal personnel : pages web lues, films vus avec classement personnel et trophées, albums photo, pays visités, prix remportés et rubriques personnalisées à volonté. En vietnamien, français et anglais, six thèmes de couleurs et des profils protégés par un code.">
 <meta name="theme-color" content="#b4405a">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23ffb3c7'/><stop offset='1' stop-color='%237c5cf0'/></linearGradient></defs><path d='M14 8h36l12 16-30 34L2 24z' fill='url(%23g)'/><path d='M2 24h60M14 8l8 16 10 34M50 8l-8 16-10 34M22 24l10-16 10 16' fill='none' stroke='%23fff' stroke-opacity='.7' stroke-width='2'/></svg>">
+<link rel="preconnect" href="https://zcqrcxnudltzxeuuaidl.supabase.co" crossorigin>
 <link rel="stylesheet" href="styles.css">
 <script>
   (function () {
@@ -44,13 +45,15 @@
 <div id="xem-anh" class="xem-anh" hidden role="dialog" aria-modal="true">
   <button class="dong" data-hd="dong-anh">×</button>
   <button class="lui" data-hd="anh-truoc">‹</button>
-  <figure><img id="anh-lon" alt=""><figcaption id="chu-anh"></figcaption></figure>
+  <figure><img id="anh-lon" alt=""><video id="phim-lon" controls playsinline hidden></video><figcaption id="chu-anh"></figcaption></figure>
   <button class="toi" data-hd="anh-sau">›</button>
 </div>
+<div id="tien-trinh" class="tien-trinh"></div>
 <div id="thong-bao" class="thong-bao" role="status" aria-live="polite"></div>
 
 <script src="i18n.js"></script>
 <script src="quoc-gia.js"></script>
+<script src="media.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
