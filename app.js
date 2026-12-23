@@ -2,7 +2,7 @@
 //  Preciosa — nhật ký cá nhân : web đã đọc, phim đã xem (xếp hạng),
 //  album ảnh, quốc gia đã đến, thành tích.
 //  Hồ sơ nằm trong trình duyệt này : tên, biểu tượng, mã bí mật (đã băm).
-//  Dữ liệu chữ : localStorage. Ảnh : IndexedDB (đã thu nhỏ).
+//  Dữ liệu chữ : localStorage. Ảnh, video : IndexedDB + kho trực tuyến (xem media.js).
 // =====================================================================
 (() => {
   'use strict';
@@ -124,6 +124,41 @@
     async xoaJournal() { await phienHopLe(); await api(`/rest/v1/preciosa_journaux?user_id=eq.${phien.user.id}`, { methode: 'DELETE' }); },
     duong: (id) => `${phien.user.id}/${id}`,
     async taiLen(id, blob) { await phienHopLe(); await api(`/storage/v1/object/${SB.kho}/${Cloud.duong(id)}`, { methode: 'POST', corps: blob, dau: { 'Content-Type': blob.type || 'application/octet-stream', 'x-upsert': 'true' } }); },
+    // Gros fichiers : envoi par morceaux de 6 Mo (protocole tus), repris là où il s'était arrêté.
+    async taiLenLon(id, blob, tienDo, con) {
+      const goi = async (u, methode, dau = {}, corps) => {
+        await phienHopLe();
+        if (!phien) throw new Error(t('tk.loi.mang'));
+        const r = await fetch(u, { method: methode, body: corps, headers: { apikey: SB.key, Authorization: 'Bearer ' + phien.access_token, 'Tus-Resumable': '1.0.0', ...dau } });
+        if (!r.ok) { const e = new Error((await r.text().catch(() => '')) || 'HTTP ' + r.status); e.ma = r.status; throw e; }
+        return r;
+      };
+      const b64 = (x) => btoa(unescape(encodeURIComponent(x))), MANH = 6 * 1024 * 1024;
+      let u = lire('tus.' + id, null), vt = 0;
+      if (u) { try { vt = +(await goi(u, 'HEAD')).headers.get('Upload-Offset') || 0; } catch (e) { if (!e.ma) throw e; u = null; } }
+      if (!u) {
+        const r = await goi(SB.url + '/storage/v1/upload/resumable', 'POST', { 'x-upsert': 'true', 'Upload-Length': String(blob.size),
+          'Upload-Metadata': `bucketName ${b64(SB.kho)},objectName ${b64(Cloud.duong(id))},contentType ${b64(blob.type || 'application/octet-stream')}` });
+        const l = new URL(r.headers.get('Location') || '', SB.url + '/storage/v1/upload/resumable');
+        if (!l.hostname.endsWith('.supabase.co')) throw new Error('tus');
+        l.protocol = 'https:'; u = l.href; ecrire('tus.' + id, u);
+      }
+      for (let loi = 0; vt < blob.size;) {
+        if (!con()) { effacer('tus.' + id); return; }
+        tienDo(vt / blob.size);
+        try {
+          const r = await goi(u, 'PATCH', { 'Upload-Offset': String(vt), 'Content-Type': 'application/offset+octet-stream' }, blob.slice(vt, vt + MANH));
+          vt = +r.headers.get('Upload-Offset') || vt + MANH; loi = 0;
+        } catch (e) {
+          if (e.ma === 413 || ++loi > 3) { if (e.ma) effacer('tus.' + id); throw e; }
+          await new Promise((ok) => setTimeout(ok, 1500 * loi));
+          vt = +(await goi(u, 'HEAD')).headers.get('Upload-Offset') || 0;
+        }
+      }
+      effacer('tus.' + id);
+    },
+    // Adresse temporaire : la vidéo se lit au fur et à mesure, sans tout télécharger.
+    async diaChiTam(id) { await phienHopLe(); const r = await api(`/storage/v1/object/sign/${SB.kho}/${Cloud.duong(id)}`, { methode: 'POST', corps: { expiresIn: 14400 } }); return SB.url + '/storage/v1' + r.signedURL; },
     async taiVe(id) { await phienHopLe(); return (await api(`/storage/v1/object/authenticated/${SB.kho}/${Cloud.duong(id)}`, { tho: true })).blob(); },
     async xoaTep(ids) { if (!ids.length) return; await phienHopLe(); await api(`/storage/v1/object/${SB.kho}`, { methode: 'DELETE', corps: { prefixes: ids.map(Cloud.duong) } }); },
     async dsTep() { await phienHopLe(); return ((await api(`/storage/v1/object/list/${SB.kho}`, { methode: 'POST', corps: { prefix: phien.user.id + '/', limit: 10000 } })) || []).map((o) => o.name); },
@@ -187,13 +222,40 @@
       else { await guiChoTai(); datTrangThai('xong'); }
     } catch (e) { datTrangThai('loi', dichLoi(e)); if (!imLang) toast(dichLoi(e)); }
   }
-  async function guiChoTai() {
-    const p = actuel(); if (!p || !p.cloud) return;
-    const ds = lire('cho.' + p.id, []); if (!ds.length) return;
-    const con = [];
-    for (const id of ds) { try { const rec = await idb.lay(id); if (rec) await Cloud.taiLen(id, rec.blob); } catch (e) { con.push(id); } }
-    ecrire('cho.' + p.id, con);
-    if (con.length) throw new Error(t('tk.cho-tai', { n: con.length }));
+  // File d'envoi : tout fichier est d'abord gardé sur l'appareil, puis envoyé en arrière-plan, trois à la fois.
+  // La file est dans localStorage : un envoi interrompu reprend à la prochaine ouverture.
+  let dangGui = null;
+  const hangCho = (id) => lire('cho.' + id, []);
+  function guiChoTai() {
+    return (dangGui ||= (async () => {
+      const p = actuel(); if (!p || !p.cloud) return;
+      const loi = new Set(), dang = new Set();
+      let loiCuoi = null;
+      const con = (id) => actuel()?.id === p.id && hangCho(p.id).includes(id);
+      const tho = async () => {
+        for (;;) {
+          const id = hangCho(p.id).find((x) => !loi.has(x) && !dang.has(x));
+          if (!id || actuel()?.id !== p.id) return;
+          dang.add(id);
+          try {
+            const rec = await idb.lay(id);
+            if (rec) {
+              if (rec.blob.size > 6 * 1024 * 1024) await Cloud.taiLenLon(id, rec.blob, (k) => tienTrinh('g' + id, t('video.gui'), k), () => con(id));
+              else await Cloud.taiLen(id, rec.blob);
+              if (actuel()?.id === p.id && !con(id)) await Cloud.xoaTep([id]); // supprimé pendant l'envoi
+            }
+            ecrire('cho.' + p.id, hangCho(p.id).filter((x) => x !== id));
+          } catch (e) { loi.add(id); loiCuoi = e; } finally { dang.delete(id); tienTrinh('g' + id); }
+        }
+      };
+      await Promise.all([tho(), tho(), tho()]);
+      const n = hangCho(p.id).filter((x) => loi.has(x)).length;
+      if (n) throw new Error(t('tk.cho-tai', { n }) + (loiCuoi ? ' — ' + dichLoi(loiCuoi) : ''));
+    })().finally(() => { dangGui = null; }));
+  }
+  function guiNen() {
+    datTrangThai('dong-bo');
+    guiChoTai().then(() => { if (!henDay) datTrangThai('xong'); }, (e) => datTrangThai('loi', dichLoi(e)));
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') dongBo({ imLang: true }); });
   window.addEventListener('online', () => dongBo({ imLang: true }));
@@ -217,42 +279,50 @@
     async xoa(id) { for (const k of ['tep', 'anh']) await req((await kho(k, 'readwrite')).delete(id)); },
     cuaChu: async (k, chu) => req((await kho(k, 'readonly')).index('chu').getAll(chu)),
   };
-  // Tous les fichiers (photos d'album et pièces jointes) : { id, blob }.
+  // Tous les fichiers (photos, vidéos et pièces jointes) : { id, blob }. La miniature porte le même id suivi de « -m ».
+  const dangLay = new Map();
+  const motLan = (k, fn) => { if (!dangLay.has(k)) dangLay.set(k, fn().finally(() => dangLay.delete(k))); return dangLay.get(k); };
   const Tep = {
-    async lay(id) {
+    lay: (id) => motLan(id, async () => {
       const r = await idb.lay(id).catch(() => null);
       if (r) return r;
       const p = actuel();
-      if (p && p.cloud) { try { const blob = await Cloud.taiVe(id); const rec = { id, chu: p.id, blob }; await idb.luu(rec); return rec; } catch (e) { return null; } }
-      return null;
+      if (!p || !p.cloud) return null;
+      try { const rec = { id, chu: p.id, blob: await Cloud.taiVe(id) }; await idb.luu(rec).catch(() => {}); return rec; } catch (e) { return null; }
+    }),
+    // Miniature ; pour les anciennes photos qui n'en ont pas, elle est fabriquée une fois puis gardée.
+    mini: (id, { coMini = false, video = false } = {}) => motLan(id + '-m?', async () => {
+      const m = coMini ? await Tep.lay(id + '-m') : await idb.lay(id + '-m').catch(() => null);
+      if (m || video) return m;
+      const r = await Tep.lay(id);
+      if (!r) return null;
+      try { const rec = { id: id + '-m', chu: r.chu || actuel().id, blob: await Media.mini(r.blob) }; await idb.luu(rec).catch(() => {}); return rec; } catch (e) { return r; }
+    }),
+    async luu({ id, blob, mini }) {
+      const p = actuel(), ds = mini ? [[id + '-m', mini], [id, blob]] : [[id, blob]];
+      for (const [i, b] of ds) await idb.luu({ id: i, chu: p.id, blob: b });
+      if (p.cloud) { ecrire('cho.' + p.id, [...new Set(hangCho(p.id).concat(ds.map((x) => x[0])))]); guiNen(); }
     },
-    async luu(rec) {
-      const p = actuel();
-      await idb.luu({ id: rec.id, chu: p.id, blob: rec.blob });
-      if (p.cloud) {
-        try { await Cloud.taiLen(rec.id, rec.blob); }
-        catch (e) { ecrire('cho.' + p.id, [...new Set(lire('cho.' + p.id, []).concat(rec.id))]); datTrangThai('loi', dichLoi(e)); }
-      }
-    },
-    async xoa(id) {
-      const p = actuel();
-      await idb.xoa(id).catch(() => {});
-      if (!p) return;
-      ecrire('cho.' + p.id, lire('cho.' + p.id, []).filter((x) => x !== id));
-      if (p.cloud) Cloud.xoaTep([id]).catch(() => {});
+    async xoa(...ids) {
+      const p = actuel(), tat = ids.flatMap((id) => [id, id + '-m']);
+      for (const id of tat) await idb.xoa(id).catch(() => {});
+      if (!p || !ids.length) return;
+      ecrire('cho.' + p.id, hangCho(p.id).filter((x) => !tat.includes(x)));
+      if (p.cloud) Cloud.xoaTep(tat).catch(() => {});
     },
   };
   // Photos d'album : métadonnées dans le journal (synchronisées), image dans Tep.
   const Anh = {
     theoAlbum: (id) => D.anh.filter((a) => a.albumId === id).sort((a, b) => a.thuTu - b.thuTu),
-    async them(meta, blob) { await Tep.luu({ id: meta.id, blob }); D.anh.push(meta); },
+    async them(meta, blob, mini) { await Tep.luu({ id: meta.id, blob, mini }); if (mini) meta.m = 1; D.anh.push(meta); },
     xoa(id) { D.anh = D.anh.filter((a) => a.id !== id); return Tep.xoa(id); },
   };
   const xoaTepCua = (x) => (x?.tep || []).forEach((p) => { if (p.loai !== 'lien') Tep.xoa(p.id).catch(() => {}); });
   const boTep = (ds, laNo) => { ds.filter(laNo).forEach(xoaTepCua); return ds.filter((x) => !laNo(x)); };
   // Identifiants de tous les fichiers d'un journal.
-  const tepCua = (x) => (x.tep || []).filter((p) => p.loai !== 'lien').map((p) => p.id);
-  const idTep = (d) => [...(d.anh || []).map((a) => a.id),
+  const coMini = (p) => (p.m ? [p.id, p.id + '-m'] : [p.id]);
+  const tepCua = (x) => (x.tep || []).filter((p) => p.loai !== 'lien').flatMap(coMini);
+  const idTep = (d) => [...(d.anh || []).flatMap(coMini),
     ...['web', 'phim', 'quocGia', 'giai'].flatMap((k) => (d[k] || []).flatMap(tepCua)),
     ...(d.muc || []).flatMap((m) => m.muc.flatMap(tepCua))];
   // Journal d'un ancien profil local (les métadonnées des photos étaient dans IndexedDB).
@@ -265,25 +335,52 @@
     ['d.', 'maj.', 'hs.', 'cho.'].forEach((k) => effacer(k + id));
     for (const k of ['tep', 'anh']) { try { for (const r of await idb.cuaChu(k, id)) await req((await kho(k, 'readwrite')).delete(r.id)); } catch (e) { /* rien */ } }
   }
-  const urlAnh = new Map();
+  const urlAnh = new Map(), urlMini = new Map();
   const url = (a) => { if (!urlAnh.has(a.id)) urlAnh.set(a.id, URL.createObjectURL(a.blob)); return urlAnh.get(a.id); };
-  const xoaUrl = () => { urlAnh.forEach((u) => URL.revokeObjectURL(u)); urlAnh.clear(); };
+  const xoaUrl = () => { urlAnh.forEach((u) => URL.revokeObjectURL(u)); urlAnh.clear(); urlMini.clear(); };
 
-  async function nenAnh(file) {
-    const u = URL.createObjectURL(file);
-    try {
-      const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = u; });
-      const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-      return await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
-    } finally { URL.revokeObjectURL(u); }
+  // Vidéo : aperçu et durée ; compressée seulement si elle dépasse la limite du stockage. Rend null si elle est refusée.
+  async function chuanBiVideo(file) {
+    let blob = file;
+    if (file.size > Media.VIDEO_TOI_DA) {
+      const huy = new AbortController(), k = 'v' + uid(), chu = t('video.nen', { ten: file.name });
+      const bao = (x) => tienTrinh(k, chu, x, () => huy.abort());
+      bao(0);
+      try { blob = await Media.nenVideo(file, { huy: huy.signal, tienDo: bao }); }
+      catch (e) { if (e.message !== 'huy') toast(t(e.message === 'qua-dai' ? 'video.qua-dai' : 'video.loi', { ten: file.name })); return null; }
+      finally { tienTrinh(k); }
+      if (!blob.size || blob.size > Media.VIDEO_TOI_DA) { toast(t('video.loi', { ten: file.name })); return null; }
+    } else if (!file.type) blob = new Blob([file], { type: 'video/mp4' });
+    const { dai, mini } = await Media.thongTin(blob);
+    if (blob !== file && file.size > Media.VIDEO_TOI_DA && !mini) { toast(t('video.loi', { ten: file.name })); return null; }
+    return { blob, mini, dai };
   }
+  const fmtDai = (s) => (s ? Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0') : '');
+  // Image (miniature) d'une photo ou d'une vidéo, chargée quand elle approche de l'écran.
+  const htmlAnh = (x, alt = '') => `<img data-tep-id="${x.id}"${x.m ? ' data-m' : ''}${x.loai === 'video' ? ' data-v' : ''} alt="${esc(alt)}" decoding="async">${x.loai === 'video' ? `<span class="dau-video" aria-hidden="true">▶ ${fmtDai(x.dai)}</span>` : ''}`;
 
   // ------------------------------------------------------------ thông báo
   let hen;
   function toast(s) { const b = $('#thong-bao'); b.textContent = s; b.classList.add('hien'); clearTimeout(hen); hen = setTimeout(() => b.classList.remove('hien'), 2600); }
+
+  // Travaux longs (compression, envoi de vidéos) : une barre par travail. Sans texte, la barre est retirée.
+  const viec = new Map();
+  function tienTrinh(k, chu, muc, huy) {
+    let o = viec.get(k);
+    if (chu == null) { o?.remove(); viec.delete(k); return; }
+    if (!o) {
+      o = document.createElement('div'); o.className = 'viec';
+      o.innerHTML = '<span class="viec-chu"></span><progress max="1"></progress>';
+      o.firstChild.textContent = chu;
+      $('progress', o).setAttribute('aria-label', chu);
+      if (huy) { const b = document.createElement('button'); b.type = 'button'; b.className = 'nut nhe nut-nho'; b.textContent = t('video.huy'); b.addEventListener('click', huy); o.append(b); }
+      viec.set(k, o);
+    }
+    $('progress', o).value = muc;
+    const bang = $('#tien-trinh'), cha = hop.open ? hop : document.body; // une fenêtre ouverte passe devant tout le reste
+    if (bang.parentNode !== cha) cha.append(bang);
+    if (o.parentNode !== bang) bang.append(o);
+  }
 
   // ------------------------------------------------------------ composants communs
   function htmlNgonNgu(id) {
@@ -509,12 +606,12 @@
   // ------------------------------------------------------------ pièces jointes : formulaire
   const TOI_DA = 25 * 1024 * 1024;
   const coTep = (n) => (n < 1024 * 1024 ? fmtSo(Math.max(1, n / 1024), 0) + ' Ko' : fmtSo(n / 1048576, 1) + ' Mo');
-  const bieuTep = (p) => ({ anh: '🖼️', pdf: '📄', lien: '🔗' }[p.loai] || '📎');
+  const bieuTep = (p) => ({ anh: '🖼️', video: '🎬', pdf: '📄', lien: '🔗' }[p.loai] || '📎');
   function htmlTepForm() {
     return `<fieldset class="khung-tep"><legend>📎 ${t('tep.tieu-de')}</legend>
       <ul class="ds-tep" id="ds-tep"></ul>
       <div class="them-tep">
-        <label class="nut nhe nut-nho">📄 ${t('tep.them-tep')}<input type="file" id="tep-chon" accept="image/*,application/pdf,.pdf" multiple class="an-di"></label>
+        <label class="nut nhe nut-nho">📄 ${t('tep.them-tep')}<input type="file" id="tep-chon" accept="image/*,video/*,application/pdf,.pdf" multiple class="an-di"></label>
         <span class="hang-lien"><label class="an-di" for="tep-url">${t('tep.lien')}</label><input type="text" inputmode="url" id="tep-url" placeholder="https://…" autocomplete="off">
         <button type="button" class="nut nhe nut-nho" id="tep-them-lien">🔗 ${t('tep.them-lien')}</button></span>
       </div>
@@ -533,18 +630,24 @@
         veDs();
       }));
     };
-    $('#tep-chon', bm).addEventListener('change', async (e) => {
-      for (const fi of [...e.target.files]) {
-        const laPdf = fi.type === 'application/pdf' || /\.pdf$/i.test(fi.name), laAnh = fi.type.startsWith('image/');
-        if (!laPdf && !laAnh) { toast(t('tep.sai-kieu')); continue; }
-        if (fi.size > TOI_DA) { toast(t('tep.qua-lon', { ten: fi.name })); continue; }
-        let blob = fi;
-        if (laAnh && !/gif|svg/.test(fi.type) && (fi.type === 'image/jpeg' || fi.size > 1.5 * 1024 * 1024)) { try { blob = await nenAnh(fi); } catch (er) { blob = fi; } }
+    let dangXuLy = Promise.resolve();
+    const themTep = async (files) => {
+      for (const fi of files) {
+        const laPdf = fi.type === 'application/pdf' || /\.pdf$/i.test(fi.name), laAnh = !laPdf && Media.laAnh(fi), laVideo = !laPdf && Media.laVideo(fi);
+        if (!laPdf && !laAnh && !laVideo) { toast(t('tep.sai-kieu')); continue; }
+        if (!laVideo && fi.size > TOI_DA) { toast(t('tep.qua-lon', { ten: fi.name })); continue; }
+        let r = { blob: fi };
+        if (laVideo) { r = await chuanBiVideo(fi); if (!r) continue; }
+        else if (laAnh) { try { r = await Media.anh(fi, { nguyen: /gif|svg/.test(fi.type) || (fi.type !== 'image/jpeg' && fi.size <= 1.5 * 1024 * 1024) }); } catch (er) { /* fichier gardé tel quel */ } }
         const id = uid();
-        moi.set(id, blob);
-        ds.push({ id, loai: laPdf ? 'pdf' : 'anh', ten: fi.name, mime: blob.type || fi.type, kichThuoc: blob.size });
+        moi.set(id, r);
+        ds.push({ id, loai: laPdf ? 'pdf' : laVideo ? 'video' : 'anh', ten: fi.name, mime: r.blob.type || fi.type, kichThuoc: r.blob.size, ...(r.mini ? { m: 1 } : {}), ...(r.dai ? { dai: r.dai } : {}) });
+        veDs();
       }
-      e.target.value = ''; veDs();
+    };
+    $('#tep-chon', bm).addEventListener('change', (e) => {
+      const files = [...e.target.files]; e.target.value = '';
+      dangXuLy = dangXuLy.then(() => themTep(files));
     });
     const themLien = () => {
       let v = o.value.trim(); if (!v) return;
@@ -559,8 +662,9 @@
     return {
       async luu() {
         if (o.value.trim()) themLien();
-        for (const [id, blob] of moi) await Tep.luu({ id, chu: actuel().id, blob });
-        for (const id of bo) await Tep.xoa(id).catch(() => {});
+        await dangXuLy; // un fichier choisi juste avant d'enregistrer n'est pas perdu
+        for (const [id, r] of moi) await Tep.luu({ id, ...r });
+        await Tep.xoa(...bo);
         return ds;
       },
     };
@@ -569,8 +673,8 @@
   function htmlTepHien(x) {
     const ds = x?.tep || [];
     if (!ds.length) return '';
-    return `<div class="tep-hien">${ds.map((p) => p.loai === 'anh'
-      ? `<button type="button" class="tep-anh" data-tep-anh="${p.id}" data-ten="${esc(p.ten)}" aria-label="${t('tep.xem-anh')} : ${esc(p.ten)}"><img data-tep-id="${p.id}" alt=""></button>`
+    return `<div class="tep-hien">${ds.map((p) => p.loai === 'anh' || p.loai === 'video'
+      ? `<button type="button" class="tep-anh" data-tep-anh="${p.id}" data-loai="${p.loai}" data-ten="${esc(p.ten)}" aria-label="${t(p.loai === 'video' ? 'video.xem' : 'tep.xem-anh')} : ${esc(p.ten)}">${htmlAnh({ ...p, dai: 0 })}</button>`
       : p.loai === 'pdf'
         ? `<button type="button" class="tep-chip" data-tep-pdf="${p.id}" data-ten="${esc(p.ten)}" title="${t('tep.mo-pdf')}">📄 <span>${esc(p.ten)}</span></button>`
         : `<a class="tep-chip" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" title="${esc(p.url)}">🔗 <span>${esc(p.ten)}</span></a>`).join('')}</div>`;
@@ -578,10 +682,7 @@
   document.addEventListener('click', async (e) => {
     const a = e.target.closest('[data-tep-anh]'), p = e.target.closest('[data-tep-pdf]');
     if (a) {
-      const nut = [...a.closest('.tep-hien').querySelectorAll('[data-tep-anh]')];
-      const ls = [];
-      for (const b of nut) { const rec = await Tep.lay(b.dataset.tepAnh); if (rec) ls.push({ id: rec.id, blob: rec.blob, chuThich: b.dataset.ten }); }
-      if (!ls.length) return;
+      const ls = $$('[data-tep-anh]', a.closest('.tep-hien')).map((b) => ({ id: b.dataset.tepAnh, loai: b.dataset.loai, chuThich: b.dataset.ten }));
       dsXem = ls; moXem(Math.max(0, ls.findIndex((x) => x.id === a.dataset.tepAnh)), a);
     } else if (p) {
       const rec = await Tep.lay(p.dataset.tepPdf);
@@ -591,13 +692,21 @@
       if (!window.open(lien.href, '_blank')) { lien.download = p.dataset.ten || 'document.pdf'; lien.click(); }
     }
   });
-  // Charge les miniatures des pièces jointes dès qu'elles apparaissent.
+  // Les miniatures ne sont chargées que lorsqu'elles approchent de l'écran.
+  async function napAnh(img) {
+    const { tepId: id } = img.dataset, video = 'v' in img.dataset;
+    const rec = await Tep.mini(id, { coMini: 'm' in img.dataset, video }).catch(() => null);
+    if (rec) { urlMini.set(id, url(rec)); img.src = urlMini.get(id); }
+    else if (!video) img.closest('.tep-anh')?.remove();
+  }
+  const quanSat = new IntersectionObserver((ds) => ds.forEach((d) => { if (d.isIntersecting) { quanSat.unobserve(d.target); napAnh(d.target); } }), { rootMargin: '500px' });
   new MutationObserver(() => {
-    $$('img[data-tep-id]:not([data-charge])').forEach(async (img) => {
+    $$('img[data-tep-id]:not([data-charge])').forEach((img) => {
       img.dataset.charge = '1';
-      try { const rec = await Tep.lay(img.dataset.tepId); if (rec) img.src = url(rec); else img.closest('.tep-anh')?.remove(); } catch (er) { /* rien */ }
+      const u = urlMini.get(img.dataset.tepId); // déjà vue : affichée aussitôt, sans clignotement
+      if (u) img.src = u; else quanSat.observe(img);
     });
-  }).observe(document.getElementById('goc'), { childList: true, subtree: true });
+  }).observe(goc, { childList: true, subtree: true });
 
   function htmlChonSao(ten, gt = 0) {
     return `<fieldset class="chon-sao"><legend>${t('danh-gia')}</legend>
@@ -643,7 +752,7 @@
         catch (e) { toast(dichLoi(e)); return false; }
         await xoaBanSao(p.id); D = vide(); ecrire('d.' + p.id, D); ve(); toast(t('da-xoa')); return;
       }
-      for (const id of idTep(D)) await Tep.xoa(id);
+      await Tep.xoa(...idTep(D));
       await xoaBanSao(p.id);
       if (!p.khach) ecrire('profils', profils().filter((x) => x.id !== p.id));
       dangXuat(); toast(t('da-xoa'));
@@ -695,7 +804,7 @@
         const rec = await idb.lay(id).catch(() => null);
         if (rec) await Tep.luu({ id, blob: rec.blob });
       }
-      luu(); await day(); ve();
+      luu(); day(); ve();
       toast(t('tk.da-nhap-cu', { n: Object.keys(vide()).reduce((n, k) => n + D[k].length, 0) - truoc }));
     }, t('tk.nhap-cu-nut'));
     const sel = $('select[name=id]', bm), nhan = $('#nc-ma-nhan', bm);
@@ -703,32 +812,38 @@
     sel.addEventListener('change', f); f();
   }
 
-  async function docTep(id) {
-    const rec = await Tep.lay(id);
-    return rec ? new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(rec.blob); }) : null;
-  }
+  const docTep = (blob) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ko(r.error); r.readAsDataURL(blob); });
   async function xuat() {
-    const p = actuel();
-    const tep = [];
-    for (const id of idTep(D)) { const data = await docTep(id); if (data) tep.push({ id, data }); }
-    const blob = new Blob([JSON.stringify({ app: 'preciosa', version: 2, ten: p.ten, avatar: p.avatar, ngay: new Date().toISOString(), duLieu: D, tep })], { type: 'application/json' });
+    const p = actuel(), manh = [];
+    let nang = 0, boQua = 0;
+    toast(t('ho-so.dang-xuat'));
+    for (const id of idTep(D)) {
+      const rec = await Tep.lay(id);
+      if (!rec) continue;
+      // Au-delà d'environ 300 Mo, un navigateur ne pourrait plus relire le fichier : les vidéos en trop sont laissées de côté.
+      if (rec.blob.type.startsWith('video/') && nang + rec.blob.size > 300 * 1048576) { boQua++; continue; }
+      nang += rec.blob.size;
+      manh.push(new Blob([(manh.length ? ',' : '') + JSON.stringify({ id, data: await docTep(rec.blob) })]));
+    }
+    const dau = JSON.stringify({ app: 'preciosa', version: 2, ten: p.ten, avatar: p.avatar, ngay: new Date().toISOString(), duLieu: D });
+    const blob = new Blob([dau.slice(0, -1), ',"tep":[', ...manh, ']}'], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `preciosa-${p.ten.replace(/[^\p{L}\p{N}]+/gu, '-')}-${homNay()}.json`;
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    toast(t('ho-so.da-xuat'));
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(boQua ? t('ho-so.bo-video', { n: boQua }) : t('ho-so.da-xuat'));
   }
   async function nhap(file) {
     let o;
     try { o = JSON.parse(await file.text()); } catch (e) { o = null; }
     if (!o || o.app !== 'preciosa' || !o.duLieu) { toast(t('ho-so.tep-sai')); return; }
     xacNhan(t('ho-so.nhap-hoi'), async () => {
-      for (const id of idTep(D)) await Tep.xoa(id);
+      const giu = new Set([...(o.anh || []), ...(o.tep || [])].map((a) => a.id));
+      await Tep.xoa(...idTep(D).filter((id) => !giu.has(id) && !id.endsWith('-m')));
       const moi = Object.assign(vide(), o.duLieu);
       // Sauvegardes de la version 1 : les légendes des photos étaient à côté du journal.
       if (!o.duLieu.anh && o.anh) moi.anh = o.anh.map(({ id, albumId, chuThich, ngay, thuTu }) => ({ id, albumId, chuThich: chuThich || '', ngay, thuTu: thuTu || 0 }));
       const ds = [...(o.anh || []), ...(o.tep || [])];
-      let i = 0;
-      for (const a of ds) { if (actuel().cloud) toast(t('tk.dang-gui', { i: ++i, n: ds.length })); await Tep.luu({ id: a.id, blob: await (await fetch(a.data)).blob() }); }
+      for (const a of ds) await Tep.luu({ id: a.id, blob: await (await fetch(a.data)).blob() });
       D = moi; luu(); xoaUrl();
       toast(t('ho-so.da-nhap')); ve();
     });
@@ -944,6 +1059,7 @@
   // =====================================================================
   //  ALBUM ẢNH
   // =====================================================================
+  const demMedia = (ls) => { const v = ls.filter((x) => x.loai === 'video').length, a = ls.length - v; return [a || !v ? t('album.so-anh', { n: a }) : '', v ? t('album.so-video', { n: v }) : ''].filter(Boolean).join(' · '); };
   async function veAlbum(m) {
     m.innerHTML = `
       <div class="thanh-cong-cu"><h1>📷 ${t('tab.album')} <span class="dem">${D.album.length}</span></h1>
@@ -959,8 +1075,8 @@
     luoi.innerHTML = ds.map((a) => {
       const ls = anhTheo[a.id], bia = ls.find((x) => x.id === a.bia) || ls[0];
       return `<a class="the-album kinh" href="#/album/${a.id}">
-        <div class="bia" aria-hidden="true">${bia ? `<img data-tep-id="${bia.id}" alt="">` : '📷'}</div>
-        <div class="chu"><h2>${esc(a.ten)}</h2><p class="nhat nho">${fmtNgay(a.ngay)} · ${t('album.so-anh', { n: ls.length })}</p></div></a>`;
+        <div class="bia" aria-hidden="true">${bia ? htmlAnh({ ...bia, dai: 0 }) : '📷'}</div>
+        <div class="chu"><h2>${esc(a.ten)}</h2><p class="nhat nho">${fmtNgay(a.ngay)} · ${demMedia(ls)}</p></div></a>`;
     }).join('');
   }
   function hopAlbum(x) {
@@ -984,40 +1100,48 @@
       <p class="nhat">${fmtNgay(al.ngay)}${al.moTa ? ' · ' + esc(al.moTa) : ''}</p>
       <label class="vung-tha kinh" id="vung-tha">
         <span aria-hidden="true">⬆</span> ${t('album.tha')}
-        <input type="file" id="tep-anh" accept="image/*" multiple class="an-di">
+        <input type="file" id="tep-anh" accept="image/*,video/*" multiple class="an-di">
       </label>
       <div class="luoi-anh" id="luoi-anh"></div>`;
     $('#al-sua').addEventListener('click', () => hopAlbum(al));
     $('#al-xoa').addEventListener('click', () => xacNhan(t('album.xoa-hoi'), async () => {
-      for (const a of Anh.theoAlbum(id)) await Anh.xoa(a.id);
+      const cu = Anh.theoAlbum(id).map((a) => a.id);
+      D.anh = D.anh.filter((a) => a.albumId !== id); await Tep.xoa(...cu);
       D.album = D.album.filter((a) => a.id !== id);
       D.quocGia.forEach((q) => { if (q.albumId === id) q.albumId = ''; });
       luu(); location.hash = '#/album';
     }));
     const vt = $('#vung-tha');
     const themTep = async (files) => {
-      const ls = [...files].filter((f) => f.type.startsWith('image/'));
+      const ls = [...files].filter((f) => Media.laAnh(f) || Media.laVideo(f));
       if (!ls.length) return;
-      const truoc = thanhTich().filter((y) => y.mo).length;
+      const truoc = thanhTich().filter((y) => y.mo).length, thuTu = Date.now();
       toast(t('album.dang-them', { n: ls.length }));
-      let thuTu = Date.now();
-      for (const f of ls) {
-        try { await Anh.them({ id: uid(), albumId: id, chuThich: f.name.replace(/\.[^.]+$/, ''), ngay: homNay(), thuTu: thuTu++ }, await nenAnh(f)); }
-        catch (e) { toast(t('album.loi')); }
-      }
-      luu(); veLuoi(); baoThanhTich(truoc);
+      const them = async (f, i) => {
+        try {
+          const video = Media.laVideo(f), r = video ? await chuanBiVideo(f) : await Media.anh(f);
+          if (!r) return;
+          await Anh.them({ id: uid(), albumId: id, chuThich: f.name.replace(/\.[^.]+$/, ''), ngay: homNay(), thuTu: thuTu + i, ...(video ? { loai: 'video', dai: r.dai || 0 } : {}) }, r.blob, r.mini);
+          luu();
+          if (luoi.isConnected) veLuoi(); else if (duongDan().id === id && !hop.open) ve();
+        } catch (e) { toast(t('album.loi')); }
+      };
+      const ds = ls.map((f, i) => [f, i]);
+      await Media.songSong(ds.filter(([f]) => !Media.laVideo(f)), Media.THO, ([f, i]) => them(f, i)); // photos d'abord
+      for (const [f, i] of ds) if (Media.laVideo(f)) await them(f, i);
+      baoThanhTich(truoc);
     };
-    $('#tep-anh').addEventListener('change', (e) => themTep(e.target.files));
+    $('#tep-anh').addEventListener('change', (e) => { const f = [...e.target.files]; e.target.value = ''; themTep(f); });
     ['dragenter', 'dragover'].forEach((ev) => vt.addEventListener(ev, (e) => { e.preventDefault(); vt.classList.add('dang-keo'); }));
     ['dragleave', 'drop'].forEach((ev) => vt.addEventListener(ev, () => vt.classList.remove('dang-keo')));
     vt.addEventListener('drop', (e) => { e.preventDefault(); themTep(e.dataTransfer.files); });
-    async function veLuoi() {
+    const luoi = $('#luoi-anh');
+    function veLuoi() {
       const ls = Anh.theoAlbum(id);
       dsXem = ls;
-      const g = $('#luoi-anh');
-      if (!g) return;
+      const g = luoi;
       g.innerHTML = ls.length ? ls.map((a, i) => `<figure class="o-anh">
-          <button class="mo-anh" data-i="${i}" aria-label="${t('album.xem')} : ${esc(a.chuThich || i + 1)}"><img data-tep-id="${a.id}" alt="${esc(a.chuThich)}"></button>
+          <button class="mo-anh" data-i="${i}" aria-label="${t(a.loai === 'video' ? 'video.xem' : 'album.xem')} : ${esc(a.chuThich || i + 1)}">${htmlAnh(a, a.chuThich)}</button>
           <div class="nut-anh">
             <button data-bia="${a.id}" aria-label="${t('album.lam-bia')}" title="${t('album.lam-bia')}" ${al.bia === a.id ? 'aria-pressed="true"' : ''}>★</button>
             <button data-chu="${a.id}" aria-label="${t('album.chu-thich')}" title="${t('album.chu-thich')}">✎</button>
@@ -1037,15 +1161,42 @@
   }
   const xem = $('#xem-anh');
   function moXem(i, nut) { nutTruoc = nut; viTri = i; xem.hidden = false; capNhatXem(); $('.dong', xem).focus(); document.body.style.overflow = 'hidden'; }
+  const anhLon = $('#anh-lon'), phimLon = $('#phim-lon');
+  let urlXem = null;
+  const doiUrl = (blob) => { const cu = urlXem; urlXem = blob ? URL.createObjectURL(blob) : null; if (cu) URL.revokeObjectURL(cu); return urlXem; };
+  const dungPhim = () => { phimLon.pause(); phimLon.removeAttribute('src'); phimLon.removeAttribute('poster'); phimLon.load(); };
   function capNhatXem() {
     const a = dsXem[viTri]; if (!a) return;
-    $('#anh-lon').removeAttribute('src'); $('#anh-lon').alt = a.chuThich || '';
-    Tep.lay(a.id).then((rec) => { if (rec && dsXem[viTri] === a) $('#anh-lon').src = url(rec); });
+    const video = a.loai === 'video', dung = () => dsXem[viTri] === a && !xem.hidden, nho = urlMini.get(a.id);
+    dungPhim(); anhLon.removeAttribute('src'); doiUrl(null);
+    anhLon.hidden = video; phimLon.hidden = !video;
+    if (video) {
+      if (nho) phimLon.poster = nho;
+      phimLon.setAttribute('aria-label', a.chuThich || t('video.xem'));
+      (async () => {
+        const rec = await idb.lay(a.id).catch(() => null);
+        if (!dung()) return;
+        if (rec) phimLon.src = doiUrl(rec.blob);
+        else { try { const u = await Cloud.diaChiTam(a.id); if (dung()) phimLon.src = u; } catch (e) { if (dung()) toast(t('tep.mat')); return; } }
+        if (dung()) phimLon.play().catch(() => {});
+      })();
+    } else {
+      // La miniature s'affiche tout de suite, la photo entière la remplace dès qu'elle est prête.
+      anhLon.alt = a.chuThich || '';
+      if (nho) anhLon.src = nho;
+      Tep.lay(a.id).then((rec) => {
+        if (!dung()) return;
+        if (rec) anhLon.src = doiUrl(rec.blob); else toast(t('tep.mat'));
+        const sau = dsXem[(viTri + 1) % dsXem.length]; if (sau !== a && sau.loai !== 'video') Tep.lay(sau.id);
+      });
+    }
     $('#chu-anh').textContent = `${a.chuThich || ''} — ${viTri + 1}/${dsXem.length}`;
-    xem.setAttribute('aria-label', a.chuThich || t('album.xem'));
+    xem.setAttribute('aria-label', a.chuThich || t(video ? 'video.xem' : 'album.xem'));
+    $('.lui', xem).hidden = $('.toi', xem).hidden = dsXem.length < 2;
     $('.dong', xem).setAttribute('aria-label', t('dong')); $('.lui', xem).setAttribute('aria-label', t('album.truoc')); $('.toi', xem).setAttribute('aria-label', t('album.sau'));
   }
-  function dongXem() { xem.hidden = true; document.body.style.overflow = ''; nutTruoc?.focus(); }
+  phimLon.addEventListener('error', () => { if (!xem.hidden && phimLon.getAttribute('src')) toast(t('video.khong-doc')); });
+  function dongXem() { xem.hidden = true; dungPhim(); anhLon.removeAttribute('src'); doiUrl(null); document.body.style.overflow = ''; nutTruoc?.focus(); }
   const buoc = (d) => { viTri = (viTri + d + dsXem.length) % dsXem.length; capNhatXem(); };
   xem.addEventListener('click', (e) => {
     const hd = e.target.closest('[data-hd]')?.dataset.hd;
@@ -1053,8 +1204,8 @@
   });
   document.addEventListener('keydown', (e) => {
     if (xem.hidden) return;
-    if (e.key === 'Escape') dongXem(); else if (e.key === 'ArrowLeft') buoc(-1); else if (e.key === 'ArrowRight') buoc(1);
-    else if (e.key === 'Tab') { const ns = $$('button', xem); const i = ns.indexOf(document.activeElement); e.preventDefault(); ns[(i + (e.shiftKey ? -1 : 1) + ns.length) % ns.length].focus(); }
+    if (e.key === 'Escape') dongXem(); else if (e.target === phimLon && /^Arrow/.test(e.key)) return; else if (e.key === 'ArrowLeft') buoc(-1); else if (e.key === 'ArrowRight') buoc(1);
+    else if (e.key === 'Tab') { const ns = $$('button, video', xem).filter((n) => !n.hidden); const i = ns.indexOf(document.activeElement); e.preventDefault(); ns[(i + (e.shiftKey ? -1 : 1) + ns.length) % ns.length].focus(); }
   });
 
   // =====================================================================
@@ -1535,6 +1686,17 @@
   }
 
   // ------------------------------------------------------------ démarrage
+  // Application gardée en cache (sw.js) ; en local seulement avec ?sw, pour ne pas gêner le développement.
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || /[?&]sw/.test(location.search))) {
+    window.addEventListener('load', async () => {
+      try {
+        const sw = navigator.serviceWorker, cu = sw.controller;
+        sw.addEventListener('message', (e) => { if (e.data === 'ban-moi') toast(t('app.moi')); });
+        await sw.register('sw.js');
+        if (cu) (sw.controller || cu).postMessage('lam-moi');
+      } catch (e) { /* l'application marche aussi sans cache */ }
+    });
+  }
   window.addEventListener('hashchange', () => { ve(); const m = $('#noi-dung'); if (m && actuel()) { m.focus({ preventScroll: true }); window.scrollTo(0, 0); } });
   (async () => {
     await xuLyLienThu();

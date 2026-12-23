@@ -47,7 +47,7 @@
 * { box-sizing: border-box; }
 html { min-height: 100%; }
 body {
-  margin: 0; min-height: 100vh; color: var(--chu); background: var(--nen) fixed;
+  margin: 0; min-height: 100vh; color: var(--chu); background: var(--nen);
   font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
 }
 h1, h2, h3 { font-weight: 650; margin: 0; letter-spacing: -.01em; }
@@ -61,17 +61,16 @@ a { color: var(--nhan); }
 .nho { font-size: 14px; }
 
 /* nền chuyển động */
-.nen { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
-.nen i { position: absolute; width: 46vmax; height: 46vmax; border-radius: 50%; filter: blur(70px); opacity: .55; animation: troi 26s ease-in-out infinite alternate; }
-.nen i:nth-child(1) { background: var(--b1); top: -14vmax; left: -10vmax; }
-.nen i:nth-child(2) { background: var(--b2); bottom: -18vmax; right: -12vmax; animation-delay: -8s; }
-.nen i:nth-child(3) { background: var(--b3); top: 30%; left: 40%; width: 30vmax; height: 30vmax; animation-delay: -16s; }
+.nen { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: var(--nen); contain: strict; }
+.nen i { position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%; opacity: .6; will-change: transform; animation: troi 26s ease-in-out infinite alternate; }
+.nen i:nth-child(1) { background: radial-gradient(closest-side, var(--b1), transparent); top: -14vmax; left: -10vmax; }
+.nen i:nth-child(2) { background: radial-gradient(closest-side, var(--b2), transparent); bottom: -18vmax; right: -12vmax; animation-delay: -8s; }
+.nen i:nth-child(3) { background: radial-gradient(closest-side, var(--b3), transparent); top: 25%; left: 35%; width: 42vmax; height: 42vmax; animation-delay: -16s; }
 @keyframes troi { to { transform: translate(8vmax, 6vmax) scale(1.15); } }
 
 /* verre */
 .kinh {
   background: var(--kinh); border: 1px solid var(--kinh-vien); border-radius: 20px;
-  -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
   box-shadow: var(--bong), inset 0 1px 0 rgba(255, 255, 255, .35);
 }
 .kinh-nhe { background: var(--kinh); border: 1px solid var(--kinh-vien); border-radius: 16px; }
@@ -515,3 +514,26 @@ img, svg, video { max-width: 100%; }
 .ds-vung i { align-self: center; }
 .nguon { font-size: 12px; margin: 0; }
 @media (max-width: 700px) { .ds-vung { grid-template-columns: 1fr; } .them-tp input { font-size: 16px; } }
+
+/* fluidité : le fond est déjà flou ; seule la barre d'onglets, qui passe sur le contenu, a besoin de l'effet */
+.tab { -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); }
+.muc-web, .muc-quoc-gia, .the-muc, .the-giai { content-visibility: auto; contain-intrinsic-size: auto 130px; }
+@media (max-width: 700px) {
+  .nen i { animation: none; will-change: auto; }
+  .tab { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* vidéos */
+.mo-anh, .bia, .tep-anh { position: relative; }
+.dau-video { position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 999px; background: rgba(0, 0, 0, .62); color: #fff; font-size: 13px; line-height: 1.5; pointer-events: none; }
+.tep-anh .dau-video { left: 50%; top: 50%; bottom: auto; transform: translate(-50%, -50%); padding: 1px 7px; }
+.xem-anh [hidden] { display: none; }
+.xem-anh video { max-width: 88vw; max-height: 78vh; max-height: 78dvh; border-radius: 12px; background: #000; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.tien-trinh { position: fixed; z-index: 55; left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(420px, calc(100vw - 24px)); display: grid; gap: 8px; }
+.tien-trinh:empty { display: none; }
+dialog .tien-trinh { position: static; transform: none; width: auto; padding: 0 16px 14px; }
+.viec { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--kinh-dam), var(--b1) 25%); border: 1px solid var(--kinh-vien); box-shadow: var(--bong); font-size: 14px; }
+.viec-chu { overflow-wrap: anywhere; min-width: 0; }
+.viec progress { grid-row: 2; width: 100%; accent-color: var(--nhan); }
+.viec button { grid-row: 1 / 3; grid-column: 2; }
+@media (max-width: 700px) { .xem-anh video { max-width: 96vw; max-height: 70dvh; } }

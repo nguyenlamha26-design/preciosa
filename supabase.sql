@@ -30,9 +30,9 @@ grant select, insert, update, delete on public.preciosa_journaux to authenticate
 alter table public.preciosa_journaux drop constraint if exists preciosa_donnees_taille;
 alter table public.preciosa_journaux add constraint preciosa_donnees_taille check (pg_column_size(donnees) < 5000000);
 
--- 2. Les fichiers (photos d'album, PDF et images joints) : dossier privé « preciosa/<id du compte>/ »
+-- 2. Les fichiers (photos et vidéos d'album, pièces jointes ; 50 Mo par fichier) : dossier privé « preciosa/<id du compte>/ »
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('preciosa', 'preciosa', false, 26214400, array['image/*', 'application/pdf'])
+values ('preciosa', 'preciosa', false, 52428800, array['image/*', 'video/*', 'application/pdf'])
 on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists "preciosa lire ses fichiers" on storage.objects;
