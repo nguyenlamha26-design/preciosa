@@ -12,7 +12,7 @@ En ligne : https://nguyenlamha26-design.github.io/preciosa/
 - **Hors ligne** : `sw.js` garde l'application en cache et la renouvelle en arrière-plan. Tout nouveau fichier de l'application doit être ajouté à sa liste `VO`. En local, il ne s'active qu'avec `?sw`.
 - **Langues** : vietnamien, français, anglais (`i18n.js`).
 - **Thèmes** : Crépuscule, Océan, Forêt, Lavande, Ambre, Nuit (`styles.css`, attribut `data-theme`).
-- **Comptes en ligne** : courriel et mot de passe (Supabase Auth, même projet que l'Univers créatif et Cap Études), confirmation par courriel, « mot de passe oublié ». Le journal se synchronise entre appareils (table `preciosa_journaux`, protégée par RLS) ; photos et pièces jointes vont dans un stockage privé par compte (bucket `preciosa`). Installation : `supabase.sql`. Mode invité (tout reste sur l'appareil) et import des anciens profils locaux depuis le menu du profil.
+- **Comptes en ligne** : courriel et mot de passe (Supabase Auth, même projet que l'Univers créatif et Cap Études), confirmation par courriel, « mot de passe oublié ». Connexion possible aussi par **code secret** : 20 caractères au hasard, un par compte, créé dans le menu du profil, montré une seule fois et remplaçable ; la base n'en garde que l'empreinte et la fonction Supabase `preciosa-code` (`supabase-code.ts`) l'échange contre une session. Changer le mot de passe ne désactive pas le code. Le journal se synchronise entre appareils (table `preciosa_journaux`, protégée par RLS) ; photos et pièces jointes vont dans un stockage privé par compte (bucket `preciosa`). Installation : `supabase.sql`. Mode invité (tout reste sur l'appareil) et import des anciens profils locaux depuis le menu du profil.
 - **Données** : copie locale dans le navigateur (`localStorage` et IndexedDB) pour travailler hors ligne, envoyée en ligne dès que la connexion revient. Sauvegarde et restauration par fichier JSON depuis le menu du profil.
 - **Carte de chaque pays** : page `#/du-lich/<code>` ; les régions (geoBoundaries, ADM1) sont coloriées selon le nombre de villes visitées, les villes sont localisées avec Open-Meteo (GeoNames) et leurs coordonnées gardées dans le journal.
 - **Téléphones** : onglets sur plusieurs lignes, classement des films en cartes, champs en 16 px (pas de zoom automatique sur iPhone), marges des encoches respectées.
@@ -24,6 +24,7 @@ En ligne : https://nguyenlamha26-design.github.io/preciosa/
 | `app.js` | portail, onglets, formulaires, photos, trophées |
 | `media.js`, `media-worker.js` | photos, miniatures et vidéos |
 | `sw.js` | cache de l'application |
+| `supabase.sql`, `supabase-code.ts` | base, stockage et fonction de connexion par code |
 | `i18n.js` | textes dans les trois langues |
 | `quoc-gia.js` | pays par continent (noms via `Intl.DisplayNames`) |
 | `styles.css` | verre dépoli et thèmes |

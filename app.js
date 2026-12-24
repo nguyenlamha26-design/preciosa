@@ -47,6 +47,7 @@
     if (v) s = s.replace(/\{(\w+)\}/g, (_, x) => (v[x] ?? ''));
     return s;
   }
+  const ngayMay = (d) => { const x = new Date(d); return [x.getFullYear(), x.getMonth() + 1, x.getDate()].map((n) => String(n).padStart(2, '0')).join('-'); }; // date locale
   const fmtNgay = (d) => { if (!d) return ''; try { return new Intl.DateTimeFormat(langue, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(d + 'T12:00')); } catch (e) { return d; } };
   const fmtSo = (n, k = 1) => new Intl.NumberFormat(langue, { maximumFractionDigits: k }).format(n);
 
@@ -92,6 +93,8 @@
   function dichLoi(e) {
     const m = String((e && e.message) || e);
     if (/Invalid login credentials/i.test(m)) return t('tk.loi.sai');
+    if (/code-secret-invalide/.test(m)) return t('ma.loi.sai');
+    if (/service-code|preciosa_code|Requested function was not found/i.test(m)) return t('ma.loi.dich-vu');
     if (/Email not confirmed/i.test(m)) return t('tk.loi.chua-xac-nhan');
     if (/already registered|already exists|already been registered/i.test(m)) return t('tk.loi.da-co');
     if (/at least 6|Password should/i.test(m)) return t('tk.loi.mk-ngan');
@@ -107,9 +110,18 @@
     catch (e) { if (e.ma >= 400 && e.ma < 500) ganPhien(null); return null; }
     return phien;
   }
+  // Code secret : majuscules sans séparateur ; O, I et L sont lus comme 0, 1 et 1.
+  const chuanMa = (s) => String(s).toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  const dinhMa = (s) => (chuanMa(s).match(/.{1,4}/g) || []).join('-');
   const veLai = () => location.origin + location.pathname;
   const Cloud = {
     async dangNhap(email, mk) { ganPhien(hetHan(await api('/auth/v1/token?grant_type=password', { methode: 'POST', xacThuc: false, corps: { email, password: mk } }))); },
+    // Code secret : la fonction « preciosa-code » rend un jeton à usage unique, échangé contre une session.
+    async dangNhapMa(ma) {
+      const { jeton } = await api('/functions/v1/preciosa-code', { methode: 'POST', xacThuc: false, corps: { code: ma } });
+      ganPhien(hetHan(await api('/auth/v1/verify', { methode: 'POST', xacThuc: false, corps: { type: 'magiclink', token_hash: jeton } })));
+    },
+    async ma(viec) { await phienHopLe(); return api('/rest/v1/rpc/preciosa_code_' + viec, { methode: 'POST', corps: {} }); },
     async dangKy(email, mk, ten, avatar) {
       const r = await api('/auth/v1/signup?redirect_to=' + encodeURIComponent(veLai()), { methode: 'POST', xacThuc: false, corps: { email, password: mk, data: { preciosa_ten: ten, preciosa_avatar: avatar } } });
       if (r && r.access_token) { ganPhien(hetHan(r)); return true; }
@@ -427,6 +439,14 @@
             <label>${t('tk.mk')}<input type="password" id="dn-mk" autocomplete="current-password" required></label>
             <button class="nut">${t('tk.vao-nut')}</button>
             <button type="button" class="lien-nut" id="quen-mk">${t('tk.quen')}</button>
+            <p class="hoac" aria-hidden="true"><span>${t('ma.hoac')}</span></p>
+            <button type="button" class="nut nhe" id="sang-ma">🔐 ${t('ma.vao')}</button>
+          </form>
+          <form id="f-ma" class="f-cot" hidden>
+            <label>${t('ma.ten')}<input id="ma-bi-mat" class="o-ma" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="40" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-describedby="ma-goi-y" required></label>
+            <p class="nhat nho" id="ma-goi-y">${t('ma.goi-y')}</p>
+            <button class="nut">${t('tk.vao-nut')}</button>
+            <button type="button" class="lien-nut" id="ve-mk">${t('ma.ve-mk')}</button>
           </form>
           <form id="f-dk" class="f-cot" role="tabpanel" aria-labelledby="tab-dk" hidden>
             <label>${t('cong.ten')}<input id="dk-ten" maxlength="30" autocomplete="nickname" required></label>
@@ -457,7 +477,7 @@
     ganChung();
     const tin = (s) => { const e = $('#cong-tin'); e.textContent = s; e.hidden = !s; };
     const doiTab = (dk) => {
-      $('#f-dn').hidden = dk; $('#f-dk').hidden = !dk;
+      $('#f-dn').hidden = dk; $('#f-dk').hidden = !dk; $('#f-ma').hidden = true;
       $('#tab-dn').setAttribute('aria-selected', String(!dk)); $('#tab-dk').setAttribute('aria-selected', String(dk));
       $('#tab-dn').tabIndex = dk ? -1 : 0; $('#tab-dk').tabIndex = dk ? 0 : -1;
       tin('');
@@ -474,6 +494,16 @@
       e.preventDefault(); ban(e.target, true); tin('');
       try { await Cloud.dangNhap($('#dn-email').value.trim(), $('#dn-mk').value); ecrire('session', 'cloud'); await batDau(); }
       catch (er) { ban(e.target, false); tin(dichLoi(er)); }
+    });
+    $('#sang-ma').addEventListener('click', () => { $('#f-dn').hidden = true; $('#f-ma').hidden = false; tin(''); $('#ma-bi-mat').focus(); });
+    $('#ve-mk').addEventListener('click', () => { doiTab(false); $('#dn-email').focus(); });
+    $('#f-ma').addEventListener('submit', async (e) => {
+      e.preventDefault(); tin('');
+      const ma = chuanMa($('#ma-bi-mat').value);
+      if (ma.length !== 20) { tin(t('ma.loi.dai')); $('#ma-bi-mat').focus(); return; }
+      ban(e.target, true);
+      try { await Cloud.dangNhapMa(ma); ecrire('session', 'cloud'); await batDau(); }
+      catch (er) { ban(e.target, false); tin(dichLoi(er)); $('#ma-bi-mat').select(); }
     });
     $('#quen-mk').addEventListener('click', async () => {
       const email = $('#dn-email').value.trim();
@@ -731,7 +761,8 @@
       ${p.khach ? `<p class="bang-tin">🌟 ${t('tk.khach-tao')}</p>` : ''}
       <div class="nut-cot">
         ${p.cloud ? `<button type="button" class="nut nhe" id="hs-sua">✎ ${t('tk.sua-ho-so')}</button>
-          <button type="button" class="nut nhe" id="hs-mk">🔑 ${t('tk.doi-mk')}</button>` : ''}
+          <button type="button" class="nut nhe" id="hs-mk">🔑 ${t('tk.doi-mk')}</button>
+          <button type="button" class="nut nhe" id="hs-ma">🔐 ${t('ma.ten')}</button>` : ''}
         <button type="button" class="nut nhe" id="hs-xuat">⭳ ${t('ho-so.xuat')}</button>
         <label class="nut nhe">⭱ ${t('ho-so.nhap')}<input type="file" id="hs-nhap" accept=".json,application/json" class="an-di"></label>
         ${p.cloud && coCu ? `<button type="button" class="nut nhe" id="hs-cu">⇩ ${t('tk.nhap-cu')}</button>` : ''}
@@ -742,6 +773,7 @@
     $('#hs-dong-bo')?.addEventListener('click', async () => { $('#hs-tt').textContent = t('tk.tt.dong-bo'); hop.close(); if (henDay) await day(); else await dongBo(); toast(t('tk.tt.' + trangThai) + (loiDongBo ? ' — ' + loiDongBo : '')); });
     $('#hs-sua')?.addEventListener('click', hopSuaHoSo);
     $('#hs-mk')?.addEventListener('click', () => hopDoiMk(false));
+    $('#hs-ma')?.addEventListener('click', hopMa);
     $('#hs-cu')?.addEventListener('click', hopNhapCu);
     $('#hs-xuat').addEventListener('click', xuat);
     $('#hs-nhap').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) nhap(f); });
@@ -775,6 +807,48 @@
       <label>${t('tk.mk-lai')}<input type="password" name="mk2" autocomplete="new-password" minlength="6" required></label>`, async (f) => {
       if (f.mk !== f.mk2) { toast(t('tk.mk-khac')); return false; }
       try { await Cloud.doiMk(f.mk); toast(t('tk.mk-da-doi')); } catch (e) { toast(dichLoi(e)); return false; }
+    });
+  }
+  // Code secret du compte : créé par la base, montré une seule fois, remplaçable ou supprimable.
+  async function hopMa() {
+    let e;
+    try { e = await Cloud.ma('etat'); } catch (er) { toast(dichLoi(er)); return; }
+    if (hop.open) hop.close();
+    const ngay = (d) => fmtNgay(ngayMay(d));
+    moHop('🔐 ' + t('ma.ten'), `
+      <p>${t('ma.giai-thich')}</p>
+      <p class="bang-tin">${e ? '✓ ' + t('ma.co', { ngay: ngay(e.cree) }) + ' · ' + (e.utilise ? t('ma.dung', { ngay: ngay(e.utilise) }) : t('ma.chua-dung')) : t('ma.chua-co')}</p>
+      ${e ? `<p class="nhat nho">${t('ma.thay')}</p>` : ''}
+      <div class="nut-cot">
+        <button type="button" class="nut" id="ma-tao">✨ ${e ? t('ma.tao-moi') : t('ma.tao')}</button>
+        ${e ? `<button type="button" class="nut nguy" id="ma-xoa">🗑 ${t('ma.xoa')}</button>` : ''}
+      </div>`, null);
+    $('#ma-tao').addEventListener('click', async (ev) => {
+      ev.target.disabled = true;
+      try { const ma = dinhMa(await Cloud.ma('creer')); hop.close(); hopMaMoi(ma); }
+      catch (er) { ev.target.disabled = false; toast(dichLoi(er)); }
+    });
+    $('#ma-xoa')?.addEventListener('click', async (ev) => {
+      ev.target.disabled = true;
+      try { await Cloud.ma('effacer'); hop.close(); toast(t('ma.da-xoa')); }
+      catch (er) { ev.target.disabled = false; toast(dichLoi(er)); }
+    });
+  }
+  function hopMaMoi(ma) {
+    moHop('🔐 ' + t('ma.cua-ban'), `
+      <p class="ma-lon" id="ma-lon" tabindex="0">${ma}</p>
+      <p><strong>${t('ma.mot-lan')}</strong> ${t('ma.giu-kin')}</p>
+      <div class="nut-cot">
+        <button type="button" class="nut nhe" id="ma-chep">📋 ${t('ma.chep')}</button>
+        <button type="button" class="nut nhe" id="ma-tai">⭳ ${t('ma.tai')}</button>
+      </div>`, null);
+    $('#ma-chep').addEventListener('click', async (ev) => {
+      try { await navigator.clipboard.writeText(ma); ev.target.textContent = '✓ ' + t('ma.da-chep'); }
+      catch (e) { const r = document.createRange(); r.selectNodeContents($('#ma-lon')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+    });
+    $('#ma-tai').addEventListener('click', () => {
+      const a = document.createElement('a'), u = URL.createObjectURL(new Blob([`Preciosa — ${t('ma.ten')}\n\n${ma}\n\n${veLai()}\n`], { type: 'text/plain' }));
+      a.href = u; a.download = 'preciosa-code.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000);
     });
   }
   // Ajoute au compte en ligne un ancien profil local ou le contenu invité de cet appareil.

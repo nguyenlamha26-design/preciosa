@@ -398,6 +398,11 @@ img.co { display: block; height: 1em; width: auto; aspect-ratio: 4 / 3; object-f
 .chon-che-do { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: var(--kinh-dam); border: 1px solid var(--kinh-vien); margin-bottom: 18px; }
 .chon-che-do button { border: 0; background: none; padding: 9px 10px; border-radius: 10px; cursor: pointer; font-weight: 600; color: var(--chu-nhat); }
 .chon-che-do button[aria-selected="true"] { background: var(--nhan); color: var(--tren-nhan); }
+.hoac { display: flex; align-items: center; gap: 12px; margin: 2px 0; color: var(--chu-nhat); font-size: 14px; }
+.hoac::before, .hoac::after { content: ''; flex: 1; border-top: 1px solid var(--kinh-vien); }
+.f-cot .o-ma { font-family: ui-monospace, Consolas, monospace; text-transform: uppercase; }
+.o-ma::placeholder { opacity: .5; }
+.ma-lon { font: 700 clamp(17px, 5vw, 24px)/1.5 ui-monospace, Consolas, monospace; text-align: center; padding: 14px 10px; border-radius: 14px; background: var(--kinh-dam); border: 1px dashed var(--nhan); user-select: all; overflow-wrap: anywhere; }
 .lien-nut { border: 0; background: none; color: var(--nhan); cursor: pointer; font-weight: 600; padding: 4px; text-decoration: underline; justify-self: center; }
 .f-cot button:disabled, .f-cot input:disabled { opacity: .6; cursor: progress; }
 #cong-tin { margin: 14px 0 0; }
